@@ -25,6 +25,11 @@ OPTIONS = {
     "text_encoder_lr1": Option(float, None, "SDXL TE1 base learning rate"),
     "text_encoder_lr2": Option(float, None, "SDXL TE2 base learning rate"),
     "te_mlp_fc_only": Option(bool, False, "Train TE MLP fc1/fc2 LoRA layers"),
+    "noise_before_text_encoder": Option(
+        bool, False,
+        "Compare with the legacy SDXL LoRA training order: sample noise and timesteps before text encoding "
+        "from the first batch (requires DQ, default off)",
+    ),
     "downscale_freq_shift": Option(bool, False, "Use SDXL diffusion timestep frequency shift 1"),
     "fp16_safe_norms_mode": Option(str, "off", "SDXL UNet normalization policy", ("off", "strict")),
     "grad_norm_mode": Option(str, None, "Guardian gradient update policy", ("stable", "stable_no_threshoff", "gamble")),
@@ -122,7 +127,11 @@ _RETIRED_GROUPS = {
 RETIRED = {key: reason for reason, keys in _RETIRED_GROUPS.items() for key in keys}
 
 # Add a feature only after its training entry point has been connected and verified.
-WIRED_FEATURES = frozenset({"dq_triton", "optimizer_bnb", "optimizer_fast", "averaging", "te_lr", "te_mlp_fc_only", "downscale_freq_shift", "strict_norms", "dq", "dq_auto", "guardian", "rank_log", "group_loss_log", "dq_log", "report_after_training"})
+WIRED_FEATURES = frozenset({
+    "dq_triton", "optimizer_bnb", "optimizer_fast", "averaging", "te_lr", "te_mlp_fc_only",
+    "noise_before_text_encoder", "downscale_freq_shift", "strict_norms", "dq", "dq_auto",
+    "guardian", "rank_log", "group_loss_log", "dq_log", "report_after_training",
+})
 
 
 @dataclass
@@ -244,6 +253,8 @@ def resolve_training_config(args):
             raise ValueError("--dq_delta_begin_after_lr_warmup requires a finite --lr_warmup_steps > 0")
     schedule = _bits_schedule(values["dq_delta_bits_sched"])
     has_dq = values["dq_delta_bits"] is not None or bool(schedule)
+    if values["noise_before_text_encoder"] and not has_dq:
+        raise ValueError("--noise_before_text_encoder requires --dq_delta_bits or --dq_delta_bits_sched")
     overrides = [k for k in OPTIONS if k.startswith("dq_delta_range_mul_") and values[k] is not None]
     if overrides and (not has_dq or schedule or values["dq_delta_auto_range_mul"]):
         raise ValueError(f"--{overrides[0]} requires fixed --dq_delta_bits without a schedule or automatic multiplier")
@@ -266,6 +277,7 @@ def resolve_training_config(args):
         raise ValueError("--avg_cp requires AdamW8bit, AdamW8bitFast or AdamWBnb")
     training = {
         "te_lr": values["text_encoder_lr1"] is not None or values["text_encoder_lr2"] is not None,
+        "noise_before_text_encoder": values["noise_before_text_encoder"],
         "te_mlp_fc_only": values["te_mlp_fc_only"], "downscale_freq_shift": values["downscale_freq_shift"],
         "strict_norms": values["fp16_safe_norms_mode"] == "strict", "guardian": values["grad_norm_mode"] is not None,
         "averaging": values["avg_cp"], "dq": has_dq, "dq_auto": values["dq_delta_auto_range_mul"],

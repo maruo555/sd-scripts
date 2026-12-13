@@ -4,7 +4,7 @@ SDXL LoRAの独自機能を使った学習で、どの処理が重みを変え�
 
 |知りたいこと|読む章|
 |---|---|
-|どの学習で使えるか。1試行はどう進むか|[対象と処理の順序](#scope)|
+|どの学習で使えるか。1試行はどう進むか|[対象と処理の順序](#scope)、[旧版との比較](#noise-order)|
 |学習する層、学習率、計算精度を変える|[TE1・TE2](#encoders)、[SDXL UNet](#unet)|
 |重みを更新する、見送る、epoch末に候補を採用する|[optimizer](#optimizer)、[Guardian](#guardian)、[平均とpromote](#averaging)|
 |LoRAの出力を量子化する|[固定倍率・bits](#dq)、[自動倍率](#dq-auto)、[Triton](#triton)|
@@ -24,6 +24,23 @@ SDXL LoRAの独自機能を使った学習で、どの処理が重みを変え�
 4. **試行末**に進捗を1つ進めます。対象の試行ではgroup loss、DQ統計・倍率の判断、rankを記録します。自動倍率の決定は以後のforwardに反映されます。この境界で定期サンプル・保存・外部操作も処理します。
 
 画面の `steps` は同期試行の数です。Guardianが見送った回も進むため、たとえば「100試行ごと」の観測時点と、「optimizerが100回更新された時点」は別々に数えます。
+
+<a id="noise-order"></a>
+
+### 旧版との比較用にノイズ生成を先にする
+
+**通常の学習では `--noise_before_text_encoder` を省略してください。** 旧版の独自forkでは、学習時の処理順を変え、テキストエンコーダー（TE）を呼ぶ前にノイズを生成していました。移植後の既定の順序と比較するときだけ、学習コマンドにこのフラグを追加します。
+
+| 学習時の設定 | latentを用意した後の処理順 |
+| --- | --- |
+| 省略（既定） | TE → ノイズ生成・timestep抽選 → UNet |
+| `--noise_before_text_encoder` | ノイズ生成・timestep抽選 → TE → UNet |
+
+TE側のLoRAでdropoutや確率的な量子化を使うと、同じseedでも呼び出す順によって各処理に渡る乱数が変わり得ます。このフラグで合わせるのは上の順序だけです。画像の読み込み順は変えません。旧版と同じ重みの再現や画質の向上は保証しません。
+
+対象は `sdxl_train_network.py` の `networks.lora` で、[DQ](#dq)の `--dq_delta_bits` または `--dq_delta_bits_sched` を指定した学習です。量子化開始を遅らせても、順序は最初の学習バッチから変わります。各バッチで一度だけ生成したノイズとtimestepをそのまま使います。検証バッチや画像生成の処理順は変わりません。
+
+学習TOMLでは `noise_before_text_encoder = true` に相当します。実効値は `training_settings.json` の `resolved.options.noise_before_text_encoder` で確認できます。ONのときは通常のモデルメタデータにも `ss_noise_before_text_encoder=True` を記録します。`--no_metadata` の場合はこの項目を保存しません。
 
 <a id="encoders"></a>
 

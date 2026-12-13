@@ -157,6 +157,8 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
         config = getattr(self, "maruo_config", None)
         if config is not None:
             metadata["ss_fp16_safe_norms_mode"] = config.values["fp16_safe_norms_mode"]
+            if config.values.get("noise_before_text_encoder"):
+                metadata["ss_noise_before_text_encoder"] = "True"
 
     def get_tokenize_strategy(self, args):
         return strategy_sdxl.SdxlTokenizeStrategy(args.max_token_length, args.tokenizer_cache_dir)

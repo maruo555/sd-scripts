@@ -33,6 +33,16 @@ def make_run(root, **changes):
     return output, dq
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_noise_order_recorded_in_resolved_options(tmp_path, enabled):
+    options = {"noise_before_text_encoder": True} if enabled else {}
+    out, _ = make_run(tmp_path, dq_delta_bits=8, **options)
+    out.finish("completed")
+    saved = json.loads((out.run.directory / "training_settings.json").read_text("utf-8"))
+    assert ("noise_before_text_encoder" in saved["requested"]) == enabled
+    assert saved["resolved"]["options"]["noise_before_text_encoder"] is enabled
+
+
 def test_output_settings_log_warmup_and_guardian_skip(tmp_path):
     out, dq = make_run(tmp_path, dq_delta_bits=8, dq_delta_log=True, dq_delta_log_every=1,
                        dq_delta_auto_range_mul=True, dq_delta_auto_preset="clip_rate_high", dq_delta_auto_every=1,

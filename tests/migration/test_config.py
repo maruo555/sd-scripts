@@ -107,6 +107,21 @@ def test_cli_zero_and_false_override_toml(parser, tmp_path):
     assert current.text_encoder_lrs[1] == 0
 
 
+def test_noise_order_requires_dq_and_accepts_cli_or_toml(parser, tmp_path):
+    flag = "--noise_before_text_encoder"
+    with pytest.raises(ValueError, match="noise_before_text_encoder requires"):
+        settings(parser, flag)
+    with pytest.raises(ValueError, match="networks.lora"):
+        parse_training_args(parser, ["--network_module", "other", flag])
+    path = config_file(tmp_path, {"train": {"noise_before_text_encoder": True, "dq_delta_bits_sched": "0:8,0.5:6"}})
+    for cfg in (settings(parser, "--dq_delta_bits", "8", flag), settings(parser, "--config_file", path)):
+        config.require_wired_features(cfg)
+        assert cfg.requested["noise_before_text_encoder"] is True
+        assert cfg.training_features == {"dq", "noise_before_text_encoder"}
+    disabled = config_file(tmp_path, {"train": {"noise_before_text_encoder": False}})
+    assert not settings(parser, "--config_file", disabled).changes_training
+
+
 @pytest.mark.parametrize("key", sorted(config.RETIRED))
 def test_retired_rejected_from_cli_and_file(parser, tmp_path, key):
     flag = "--te-lr-after" if key == "te_lr_after" else "--" + key

@@ -9,6 +9,7 @@ import sys
 import random
 import time
 import json
+from functools import partial
 from multiprocessing import Value
 import numpy as np
 
@@ -431,10 +432,14 @@ class NetworkTrainer:
         weight_dtype,
         train_unet,
         is_train=True,
+        *,
+        sampled_noise=None,
     ):
         # Sample noise, sample a random timestep for each image, and add noise to the latents,
         # with noise offset and/or multires noise if specified
-        noise, noisy_latents, timesteps = loss_util.get_noise_noisy_latents_and_timesteps(args, noise_scheduler, latents)
+        if sampled_noise is None:
+            sampled_noise = loss_util.get_noise_noisy_latents_and_timesteps(args, noise_scheduler, latents)
+        noise, noisy_latents, timesteps = sampled_noise
 
         # ensure the hidden state will require grad
         if args.gradient_checkpointing:
@@ -657,13 +662,19 @@ class NetworkTrainer:
 
         session = self.training_session if is_train else None
         capture = session.capture if session is not None else None
+        predict = self.get_noise_pred_and_target
+        if session is not None and "noise_before_text_encoder" in session.config.training_features:
+            # Legacy SDXL LoRA order, including the warmup before DQ starts. Bind the same
+            # draw for the UNet and target without changing other trainers' call signatures.
+            sampled_noise = loss_util.get_noise_noisy_latents_and_timesteps(args, noise_scheduler, latents)
+            predict = partial(predict, sampled_noise=sampled_noise)
+
         text_encoder_conds = self._batch_text_conditions(
             args, accelerator, batch, text_encoders, text_encoding_strategy, tokenize_strategy, weight_dtype,
             is_train=is_train, train_text_encoder=train_text_encoder, capture=capture,
         )
 
-        # sample noise, call unet, get target
-        noise_pred, target, timesteps, weighting = self.get_noise_pred_and_target(
+        noise_pred, target, timesteps, weighting = predict(
             args,
             accelerator,
             noise_scheduler,

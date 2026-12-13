@@ -1,14 +1,15 @@
 # SDXL LoRA 独自CLIリファレンス
 
-SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数49種とその否定形3種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
+SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数50種とその否定形3種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
 
-**このページの索引**　[独自学習引数49種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
+**このページの索引**　[独自学習引数50種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
 
 ## 変更箇所の見取り図
 
 | やりたいこと | 入口・目印 | 詳しい説明 |
 | --- | --- | --- |
 | TE1・TE2の学習層と学習率を分ける | `sdxl_train_network.py` の `--te_mlp_fc_only`、TE別LR | [TEの対象と学習率](maruo_training_features_ja.md#encoders) |
+| 旧版との比較でノイズ生成とTEの処理順を合わせる | `--noise_before_text_encoder`（検証用） | [旧版との比較](maruo_training_features_ja.md#noise-order) |
 | UNetのfp16演算を安定させる、拡散時刻の埋め込みを変える | `--fp16_safe_norms_mode`、`--downscale_freq_shift` | [SDXL UNet](maruo_training_features_ja.md#unet) |
 | optimizerを選び、勾配に応じて更新を見送る | `--optimizer_type`、`--grad_norm_mode` | [optimizer](maruo_training_features_ja.md#optimizer)・[Guardian](maruo_training_features_ja.md#guardian) |
 | epoch末の重みを平均し、候補を採点する | `--avg_cp`、`--avg_cp_mode` | [平均とpromote](maruo_training_features_ja.md#averaging) |
@@ -33,6 +34,7 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 | `--text_encoder_lr1` | 実数 ≥ 0 | 共通LRを継承 | TE1の学習率。明示した0はこのTEのoptimizer groupを省く。 |
 | `--text_encoder_lr2` | 実数 ≥ 0 | 共通LRを継承 | TE2の学習率。接続済みTEのforward・DQの対象は学習率と個別に決まる。 |
 | `--te_mlp_fc_only` | フラグ | OFF | TE1・TE2の各MLP直下の `fc1`・`fc2` をLoRA対象にする。 |
+| `--noise_before_text_encoder` | フラグ | OFF | [旧版との比較用](maruo_training_features_ja.md#noise-order)。学習の最初から、ノイズ生成とtimestepの抽選をTEの前に移す。`--dq_delta_bits` または `--dq_delta_bits_sched` が必要。通常の学習では省略。 |
 | `--downscale_freq_shift` | フラグ | OFF（shift 0） | UNetの拡散timestep埋め込みをshift 1にする。サイズ・cropの埋め込みは本家の設定を使う。 |
 | `--fp16_safe_norms_mode` | `off` / `strict` | `off` | `strict` は対象UNetのGroupNorm・LayerNorm・通常attentionのsoftmaxをfp16入力時にfp32で計算し、元のdtypeに戻す。SDPAなどの専用attention経路は各backendに委ねる。 |
 
