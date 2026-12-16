@@ -31,6 +31,8 @@ OPTIONS = {
         "from the first batch (requires DQ, default off)",
     ),
     "downscale_freq_shift": Option(bool, False, "Use SDXL diffusion timestep frequency shift 1"),
+    "adam_update_bound": Option(str, "off", "Limit excessive 8-bit Adam updates in SDXL text-encoder LoRA", ("off", "te")),
+    "adam_update_bound_log": Option(bool, False, "Record TE update limits, also in observe-only mode when the limit is off"),
     "fp16_safe_norms_mode": Option(str, "off", "SDXL UNet normalization policy", ("off", "strict")),
     "grad_norm_mode": Option(str, None, "Guardian gradient update policy", ("stable", "stable_no_threshoff", "gamble")),
     "avg_cp": Option(bool, False, "Enable epoch checkpoint averaging"),
@@ -46,6 +48,7 @@ OPTIONS = {
     "rank_log": Option(bool, False, "Record LoRA rank statistics"),
     "rank_log_mode": Option(str, "per_module", "Rank observation granularity", ("per_module",)),
     "group_loss_log": Option(bool, False, "Record training sample and group losses"),
+    "opportunity_log": Option(bool, False, "Log each training image, timestep and optimizer outcome (single process, batch and accumulation 1)"),
     "dq_delta_bits": Option(int, None, "Delta quantization bits"),
     "dq_delta_mode": Option(str, "stoch", "Delta rounding mode", ("stoch",)),
     "dq_delta_granularity": Option(str, "channel", "Delta quantization granularity", ("channel",)),
@@ -130,7 +133,8 @@ RETIRED = {key: reason for reason, keys in _RETIRED_GROUPS.items() for key in ke
 WIRED_FEATURES = frozenset({
     "dq_triton", "optimizer_bnb", "optimizer_fast", "averaging", "te_lr", "te_mlp_fc_only",
     "noise_before_text_encoder", "downscale_freq_shift", "strict_norms", "dq", "dq_auto",
-    "guardian", "rank_log", "group_loss_log", "dq_log", "report_after_training",
+    "guardian", "rank_log", "group_loss_log", "opportunity_log", "dq_log", "report_after_training",
+    "adam_update_bound", "adam_update_bound_log",
 })
 
 
@@ -247,6 +251,9 @@ def resolve_training_config(args):
     requested = {key: getattr(args, key) for key in OPTIONS if hasattr(args, key)}
     values = {key: _value(key, requested[key], opt) if key in requested else opt.default for key, opt in OPTIONS.items()}
     _validate_ranges(values)
+    if values["opportunity_log"]:
+        if getattr(args, "gradient_accumulation_steps", 1) != 1 or getattr(args, "deepspeed", False):
+            raise ValueError("--opportunity_log requires --gradient_accumulation_steps 1 without DeepSpeed")
     if values["dq_delta_begin_after_lr_warmup"]:
         warmup = getattr(args, "lr_warmup_steps", None)
         if type(warmup) not in (int, float) or not 0 < warmup < math.inf:
@@ -273,9 +280,15 @@ def resolve_training_config(args):
     opt_name = (getattr(args, "optimizer_type", "") or "").lower()
     if not opt_name and getattr(args, "use_8bit_adam", False):
         opt_name = "adamw8bit"
+    if values["adam_update_bound"] != "off" or values["adam_update_bound_log"]:
+        if opt_name != "adamw8bitfast" or getattr(args, "network_train_unet_only", False):
+            raise ValueError("Adam update bound requires AdamW8bitFast and trainable SDXL text-encoder LoRA")
+        if getattr(args, "full_fp16", False) or getattr(args, "full_bf16", False):
+            raise ValueError("Adam update bound requires fp32 trainable weights (mixed precision is supported)")
     if values["avg_cp"] and opt_name not in ("adamw8bit", "adamw8bitfast", "adamwbnb"):
         raise ValueError("--avg_cp requires AdamW8bit, AdamW8bitFast or AdamWBnb")
     training = {
+        "adam_update_bound": values["adam_update_bound"] == "te",
         "te_lr": values["text_encoder_lr1"] is not None or values["text_encoder_lr2"] is not None,
         "noise_before_text_encoder": values["noise_before_text_encoder"],
         "te_mlp_fc_only": values["te_mlp_fc_only"], "downscale_freq_shift": values["downscale_freq_shift"],
@@ -285,6 +298,8 @@ def resolve_training_config(args):
         "optimizer_bnb": opt_name == "adamwbnb",
     }
     observations = {"rank_log": values["rank_log"], "group_loss_log": values["group_loss_log"],
+                    "opportunity_log": values["opportunity_log"],
+                    "adam_update_bound_log": values["adam_update_bound_log"],
                     "dq_log": values["dq_delta_log"], "report_after_training": values["report_after_training"]}
     active = frozenset(key for key, enabled in training.items() if enabled)
     _guard_training(args, active)

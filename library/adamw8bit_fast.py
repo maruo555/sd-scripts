@@ -30,10 +30,14 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
     The fast path is intentionally limited to ordinary parameters on one CUDA
     device. Paged, distributed, tensor-subclass, sparse, multi-device, CPU and
     closure-based calls use the unmodified bitsandbytes implementation.
+
+    With TE update monitoring or limiting enabled, a fallback would bypass
+    the bound. Reject unsupported paths before updating any parameters.
     """
 
     _optimizer_display_name = "AdamW8bitFast"
     _stock_optimizer_display_name = "AdamW8bit"
+    adam_update_bound = None
 
     def _log_fast_path_once(self, device: torch.device) -> None:
         if getattr(self, "_adamw8bit_fast_path_logged", False):
@@ -109,6 +113,8 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
         # control of closure evaluation and route selection in that uncommon
         # case.
         if closure is not None:
+            if self.adam_update_bound is not None:
+                raise ValueError("Adam update bound does not support optimizer closures")
             self._log_stock_fallback_once("optimizer closure")
             return super().step(closure)
 
@@ -120,6 +126,8 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
 
         can_use_fast_path, device, fallback_reason = self._fast_path_device()
         if not can_use_fast_path:
+            if self.adam_update_bound is not None:
+                raise ValueError(f"Adam update bound requires the fast CUDA path: {fallback_reason}")
             if self._has_active_gradients():
                 self._log_stock_fallback_once(fallback_reason or "unsupported configuration")
             return super().step()
@@ -131,6 +139,8 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
             self.to_gpu()
             self.initialized = True
 
+        bound = self.adam_update_bound
+        batches = bound.before(self) if bound is not None else None
         updated = False
         for group_index, group in enumerate(self.param_groups):
             for param_index, param in enumerate(group["params"]):
@@ -146,6 +156,8 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
                 updated = True
 
         if updated:
+            if bound is not None:
+                bound.after(self, batches)
             # Stock bitsandbytes synchronizes after every parameter. One final
             # device sync still surfaces asynchronous CUDA errors before step()
             # returns without introducing per-parameter CPU/GPU round trips.

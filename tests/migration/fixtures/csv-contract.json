@@ -353,5 +353,62 @@
       "count_group"
     ],
     "retired": []
+  },
+  "adam_bound": {
+    "columns": [
+      "epoch",
+      "attempt_step",
+      "optimizer_calls_after",
+      "scope",
+      "mode",
+      "tensor_step",
+      "numel",
+      "limit",
+      "over_count",
+      "repeated_count",
+      "max_streak",
+      "max_same_direction",
+      "reached_8",
+      "reached_32",
+      "reached_128",
+      "prior_m_only_codes",
+      "max_ratio",
+      "correction_l2",
+      "original_l2",
+      "bounded_l2"
+    ],
+    "retained": {},
+    "derived": [],
+    "retired": []
+  },
+  "opportunity": {
+    "columns": [
+      "epoch",
+      "batch_index",
+      "attempt_step",
+      "dataset_index",
+      "subset_index",
+      "sample_index",
+      "worker_epoch",
+      "image_index",
+      "image_id",
+      "num_repeats",
+      "bucket_reso",
+      "timestep",
+      "outcome",
+      "optimizer_calls_after",
+      "lr_nonzero",
+      "unet_lr_min",
+      "unet_lr_max",
+      "te1_lr_min",
+      "te1_lr_max",
+      "te2_lr_min",
+      "te2_lr_max",
+      "sampled_timestep",
+      "biased_timestep"
+    ],
+    "retained": {},
+    "derived": [],
+    "retired": []
   }
 }

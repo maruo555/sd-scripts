@@ -1,8 +1,8 @@
 # SDXL LoRA 独自CLIリファレンス
 
-SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数50種とその否定形3種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
+SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数53種とその否定形3種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
 
-**このページの索引**　[独自学習引数50種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
+**このページの索引**　[独自学習引数53種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
 
 ## 変更箇所の見取り図
 
@@ -11,6 +11,8 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 | TE1・TE2の学習層と学習率を分ける | `sdxl_train_network.py` の `--te_mlp_fc_only`、TE別LR | [TEの対象と学習率](maruo_training_features_ja.md#encoders) |
 | 旧版との比較でノイズ生成とTEの処理順を合わせる | `--noise_before_text_encoder`（検証用） | [旧版との比較](maruo_training_features_ja.md#noise-order) |
 | UNetのfp16演算を安定させる、拡散時刻の埋め込みを変える | `--fp16_safe_norms_mode`、`--downscale_freq_shift` | [SDXL UNet](maruo_training_features_ja.md#unet) |
+| TEの8bit更新で上限を超えた成分を抑える | `--adam_update_bound te`、`--adam_update_bound_log` | [TE限定の理由・上限の計算](maruo_training_features_ja.md#adam-update-bound) |
+| 画像ごとのtimestepと更新機会を調べる | `--opportunity_log` | [画像別の記録](maruo_training_features_ja.md#opportunity) |
 | optimizerを選び、勾配に応じて更新を見送る | `--optimizer_type`、`--grad_norm_mode` | [optimizer](maruo_training_features_ja.md#optimizer)・[Guardian](maruo_training_features_ja.md#guardian) |
 | epoch末の重みを平均し、候補を採点する | `--avg_cp`、`--avg_cp_mode` | [平均とpromote](maruo_training_features_ja.md#averaging) |
 | LoRAの出力差分（Δ）を量子化する | `--dq_delta_bits`、場所別倍率、bit schedule、自動倍率、CUDA高速経路 | [固定DQ](maruo_training_features_ja.md#dq)・[自動倍率](maruo_training_features_ja.md#dq-auto)・[Triton](maruo_training_features_ja.md#triton) |
@@ -40,10 +42,11 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 
 独自のTE別LRを使うときは `--learning_rate` を両TEの出発点にし、`--text_encoder_lr` 1値で両者を上書きし、最後に各TEの個別値を適用します。`--text_encoder_lr` に本家の2値形式で各TEのLRを与えた場合、同じTEに異なる個別値を重ねるとエラーになります。[TEの対象と学習率](maruo_training_features_ja.md#encoders)・[SDXL UNet](maruo_training_features_ja.md#unet)
 
-### Guardianとepoch末の平均
+### optimizer、Guardianとepoch末の平均
 
 | 引数 | 型・選択肢 | 省略時 | 効果・条件 |
 | --- | --- | --- | --- |
+| `--adam_update_bound` | `off` / `te` | `off` | `te` でTE1・TE2の8bit状態のLoRAに更新上限を適用。`AdamW8bitFast` 専用。[条件](maruo_training_features_ja.md#adam-update-bound) |
 | `--grad_norm_mode` | `stable` / `stable_no_threshoff` / `gamble` | Guardian無効 | 勾配ノルムでoptimizerとLR schedulerの更新を見送る。`stable` は非有限値も窓に含め、`stable_no_threshoff` は有限値だけを窓に入れる。`gamble` は非有限値を即時棄却する。 |
 | `--avg_cp` | フラグ | OFF | epoch末の平均を有効化。対応optimizerは `AdamW8bit`、`AdamW8bitFast`、`AdamWBnb`。 |
 | `--avg_cp_mode` | `live` / `promote` | `live` | `live` は窓が揃うと平均を適用。`promote` は同じ固定入力で現重みと候補を採点し、条件を満たした候補を採用。 |
@@ -114,6 +117,8 @@ DQの開始時期を決めるLR warmupと、自動倍率を決めるための観
 | `--dq_delta_log_scope` | `unet` / `te` / `both` | `--dq_delta_scope` を継承 | 通常ログに集約する観測元。`both` は観測元ごとの行を出す。 |
 | `--dq_delta_log_mode` | `summary` | `summary` | 通常のDQ統計を集約して記録。 |
 | `--dq_delta_log_detail` | `basic` | `basic` | 通常ログの詳細レベル。 |
+| `--adam_update_bound_log` | フラグ | OFF | `AdamW8bitFast` 専用。TEの超過要素数や連続回数を `adam_bound.csv` に記録。補正OFFなら観測のみ。 |
+| `--opportunity_log` | フラグ | OFF | 画像ごとのtimestep・更新前の学習率・見送りを `opportunity.csv` に記録。1プロセス、batch size 1、勾配蓄積1、DeepSpeed無効。[記録条件](maruo_training_features_ja.md#opportunity) |
 | `--rank_log` | フラグ | OFF | 同期試行番号が100の倍数でGuardianを通過したとき、**UNet**のLoRAモジュール単位のrank統計を `rank.csv` に書く。 |
 | `--rank_log_mode` | `per_module` | `per_module` | `--rank_log` の集計形式。学習対象のUNetモジュールを個別に識別する。 |
 | `--group_loss_log` | フラグ | OFF | 勾配同期時の最後のバッチについて、subset・groupとlossを `group_loss.csv` に記録する。datasetのbatch size 1が必要。[記録条件](maruo_training_features_ja.md#logging) |
@@ -127,7 +132,7 @@ DQの開始時期を決めるLR warmupと、自動倍率を決めるための観
 
 | 入力 | このブランチで関係する挙動 |
 | --- | --- |
-| 学習 `--output_dir`、`--output_name` | 指定した出力ルートに学習1回の `日時_base_name` ディレクトリを作成。重み、設定、6種類のうち有効なCSVがまとまる。[runの出力](maruo_training_features_ja.md#run-output) |
+| 学習 `--output_dir`、`--output_name` | 指定した出力ルートに学習1回の `日時_base_name` ディレクトリを作成。重み、設定、8種類のうち有効なCSVがまとまる。[runの出力](maruo_training_features_ja.md#run-output) |
 | 学習 `--network_weights`、`--resume` | 既存LoRAを初期値にして新規runを開始する方法と、optimizer途中状態を読み戻す方法。観測だけの本家学習で後者を使ったときも、新しいrunとして記録する。[適用条件](maruo_training_features_ja.md#scope) |
 | 学習 `--run_control`、本家の定期・手動サンプル | 学習の独自機能と併用可能。定期・手動サンプルは出力ルートの `sample/` に保存。各コマンドとstep境界は[run controlとの関係](maruo_training_features_ja.md#control)・[本家のrun control](run_control.md)を参照。 |
 | dataset TOMLの `group` | dataset／subset等の設定からgroup名を解決し、group lossで参照。名前の例と無指定時の扱いは[ログ](maruo_training_features_ja.md#logging)を参照。 |

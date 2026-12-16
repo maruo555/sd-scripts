@@ -4,7 +4,7 @@
 
 表は **1行が1つのCLI引数、1列が1つの学習例** です。横に読むと構成ごとの違いが分かり、縦に読むとその構成で指定する引数を拾えます。グループ名のリンクから詳しい説明に移れます。
 
-## 5つの設定例で使う全64引数
+## 5つの設定例で使う全67引数
 
 **値**は実際に渡す値、**指定**は値を取らないフラグを付けること、**-** はその引数を省略することを表します。省略時はCLIの既定値または読み込んだ設定が適用されます。`--no-avg_reset_stats` の「指定」は、平均重みの採用時にoptimizerの統計をリセットしない指定です。
 
@@ -32,6 +32,8 @@
 | **[学習期間・更新](maruo_training_features_ja.md#optimizer)** | `--max_train_epochs` | `40` | `40` | `40` | `40` | `40` |
 |  | `--seed` | `39` | `39` | `39` | `39` | `39` |
 |  | `--optimizer_type` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` |
+|  | `--adam_update_bound` | `off` | `te` | `te` | `te` | `te` |
+|  | `--adam_update_bound_log` | - | 指定 | 指定 | 指定 | 指定 |
 |  | `--learning_rate` | `3.5e-4` | `3.5e-4` | `3.5e-4` | `3.5e-4` | `3.5e-4` |
 |  | `--lr_scheduler` | - | `constant_with_warmup` | `constant_with_warmup` | `constant_with_warmup` | `constant_with_warmup` |
 |  | `--lr_warmup_steps` | - | `0.05` | `0.05` | `0.05` | `0.05` |
@@ -71,6 +73,7 @@
 |  | `--rank_log_mode` | - | `per_module` | `per_module` | `per_module` | `per_module` |
 |  | `--dq_delta_log` | - | - | 指定 | 指定 | 指定 |
 |  | `--dq_delta_log_detail` | - | - | `basic` | `basic` | `basic` |
+|  | `--opportunity_log` | - | 指定 | 指定 | 指定 | 指定 |
 | **[出力・保存](maruo_training_features_ja.md#run-output)** | `--output_dir` | `..\lora_output` | `..\lora_output` | `..\lora_output` | `..\lora_output` | `..\lora_output` |
 |  | `--output_name` | 出力名 | 出力名 | 出力名 | 出力名 | 出力名 |
 |  | `--save_model_as` | `safetensors` | `safetensors` | `safetensors` | `safetensors` | `safetensors` |

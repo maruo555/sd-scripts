@@ -231,6 +231,34 @@ def _compute_lora_effective_rank_stats_batched(loras, eps: float = 1e-12):
     return [stats for stats in result_slots if stats is not None]
 
 
+def component_group_indices(network, optimizer):
+    owners = {}
+    for module in network.unet_loras:
+        for parameter in module.parameters():
+            owners[id(parameter)] = "unet"
+    for module in network.text_encoder_loras:
+        index = module.text_encoder_index
+        if index in (1, 2):
+            for parameter in module.parameters():
+                owners[id(parameter)] = f"te{index}"
+    group_indices = {component: [] for component in ("unet", "te1", "te2")}
+    for index, group in enumerate(optimizer.param_groups):
+        components = {owners.get(id(parameter)) for parameter in group["params"]}
+        for component in group_indices:
+            if component in components:
+                group_indices[component].append(index)
+    return group_indices
+
+
+def component_rates(group_indices, all_rates):
+    rates = {}
+    for component, indices in group_indices.items():
+        selected = [float(all_rates[i]) for i in indices]
+        rates[f"{component}_lr_min"] = min(selected, default=None)
+        rates[f"{component}_lr_max"] = max(selected, default=None)
+    return rates
+
+
 class RankObserver:
     """Measure UNet adapters after scheduled updates, using actual optimizer membership."""
 
@@ -239,21 +267,7 @@ class RankObserver:
     def __init__(self, network, optimizer):
         self.modules = tuple(network.unet_loras)
         self.module_names = tuple(module.lora_name for module in self.modules)
-        owners = {}
-        for module in self.modules:
-            for parameter in module.parameters():
-                owners[id(parameter)] = "unet"
-        for module in network.text_encoder_loras:
-            index = module.text_encoder_index
-            if index in (1, 2):
-                for parameter in module.parameters():
-                    owners[id(parameter)] = f"te{index}"
-        self.group_indices = {component: [] for component in ("unet", "te1", "te2")}
-        for index, group in enumerate(optimizer.param_groups):
-            components = {owners.get(id(parameter)) for parameter in group["params"]}
-            for component in self.group_indices:
-                if component in components:
-                    self.group_indices[component].append(index)
+        self.group_indices = component_group_indices(network, optimizer)
 
     def observe(self, epoch, attempt_step, scheduler, guardian_skipped=False):
         if guardian_skipped or attempt_step <= 0 or attempt_step % self.interval or not self.modules:
@@ -263,11 +277,7 @@ class RankObserver:
             if tuple(result["module"] for result in values) != self.module_names:
                 raise ValueError("Missing rank statistics for an expected UNet adapter")
             all_rates = scheduler.get_last_lr()
-            rates = {}
-            for component, indices in self.group_indices.items():
-                selected = [float(all_rates[i]) for i in indices]
-                rates[f"{component}_lr_min"] = min(selected, default=None)
-                rates[f"{component}_lr_max"] = max(selected, default=None)
+            rates = component_rates(self.group_indices, all_rates)
             return [
                 {"epoch": epoch, "attempt_step": attempt_step, "scope": "unet",
                  "module": value["module"], "rank_dim": value["r"], "rank_sat": value["sat"],

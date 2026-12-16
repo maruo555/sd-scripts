@@ -32,6 +32,8 @@ $baseName = 'example_r4'
 
 該当するrunが1件ならそのまま進みます。同名のrunが複数なら新しい順に表示されるので、開始日時とUUIDを見て番号を選びます。非対話で複数見つかった場合は、表示された `--run_dir` 付きのコマンドで指定し直せます。完了時に表示された `diagnostic_report/report.html` を開きます。
 
+- [TE の更新上限](maruo_training_features_ja.md#adam-update-bound)のログでは、観測のみと補正ありを区別し、部位ごとに延べ要素数、補正前の超過数と割合、最長連続回数を示します。上限ログだけを取った場合も対象の更新記録があれば診断できます。
+- [画像別の学習機会](maruo_training_features_ja.md#opportunity)では、画像別の提示・見送り・低 timestep の回数を確認できます。低 timestep の期待数は、同一 epoch・dataset・解像度の中で実測の timestep を無作為に割り当てた場合の平均です。別の run と画像順・timestep 順を照合するハッシュも表示します。
 - 学習中の勾配・loss、DQのclip率と倍率、rank、group別loss、promoteの判断など、記録した項目を確認できます。使わなかった機能や取得できなかった値は欠測として読みます。rank energyが1本でも欠けた部位は合計が欠測になり、全体を分母にする構成比も空欄になります。実測の0は集計に含みます。たとえばDQなしの構成では、DQのグラフは出ません。
 - `--lora_epoch_trend` を付けると、保存したepoch重みも解析して分布の推移を表示します。重み解析を省いてログを先に見たい場合は、選んだrunに `--skip_lora_analysis` を指定します。
 - 学習コマンドに `--report_after_training` を加えると、最終保存とログの確定後にそのrunへ `--lora_epoch_trend` 相当の診断を作ります。診断生成に失敗した場合、保存済みの重みとログから手動で再生成できます。

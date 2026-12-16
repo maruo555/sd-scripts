@@ -5,11 +5,11 @@
 | 本家からの差分 | 現在の件数 |
 |---|---:|
 | 変更した本家ソース／日本語README／Git設定 | 12件／1件／1件 |
-| 追加した実行用ソース・画面 | 69件 |
-| 追加したテスト・検証コード | 55件 |
+| 追加した実行用ソース・画面 | 71件 |
+| 追加したテスト・検証コード | 58件 |
 | 追加した文書（本一覧・テスト手順を含む） | 7件 |
 | 追加したテスト用固定データ・依存環境・ライセンス | 6件 |
-| **合計** | **151件** |
+| **合計** | **156件** |
 
 - [変更した本家ファイル](#upstream-changes)
 - [追加した実行用ソース・画面](#runtime-files)
@@ -30,7 +30,7 @@
 | [library/args.py](../library/args.py) | 独自optimizerの引数案内と、設定ファイルを読み込んだ後の引数の再解析。 |
 | [library/config_util.py](../library/config_util.py) | dataset設定にsubsetのgroupを追加し、倍率・バッチ等の実効値を検査。 |
 | [library/subset.py](../library/subset.py) | 各形式のsubsetにgroupを保持。 |
-| [library/dataset.py](../library/dataset.py) | promoteの採点で必要なときにバッチへclass tokensを渡す。 |
+| [library/dataset.py](../library/dataset.py) | promoteの採点用class tokensと、画像別ログ用の読込位置を必要な場合にだけバッチへ渡す。 |
 | [library/controlnet_dataset.py](../library/controlnet_dataset.py) | ControlNetのsubsetから内部のDreamBoothデータセットへgroupを引き継ぐ。 |
 | [library/optimizer.py](../library/optimizer.py) | AdamW8bitFastとAdamWBnbの生成を本家のoptimizer選択に接続。 |
 | [library/sdxl_original_unet.py](../library/sdxl_original_unet.py) | strict時のnorm・attentionの演算精度と、拡散時刻埋め込みのfreq shiftを適用。 |
@@ -44,9 +44,9 @@
 
 ### 実行用ソース・画面の内訳
 
-学習・生成・診断・研究台帳で実行または読み込む69件。Python 65件、Windowsの起動バッチ1件、画面・テンプレートのHTML 3件。
+学習・生成・診断・研究台帳で実行または読み込む71件。Python 67件、Windowsの起動バッチ1件、画面・テンプレートのHTML 3件。
 
-### 学習設定・更新の制御・LoRA平均（12件）
+### 学習設定・更新の制御・LoRA平均（14件）
 
 | ファイル | 役割 |
 |---|---|
@@ -55,11 +55,13 @@
 | [library/sdxl_training_options.py](../library/sdxl_training_options.py) | strict有効時、fp16入力のLayerNorm・空間GroupNorm・attentionのsoftmaxをfp32で計算し、元の型に戻す。 |
 | [library/te_training.py](../library/te_training.py) | TE1・TE2の各MLPからfc1・fc2を選び、旧LoRAを初期重みとして読み込む際にキーと倍率を照合する。 |
 | [library/adamw8bit_fast.py](../library/adamw8bit_fast.py) | bitsandbytesの更新処理の同期をまとめ、標準経路への切替も扱う。 |
+| [library/adam_update_bound.py](../library/adam_update_bound.py) | TEの8bit状態に対するAdam更新上限を計算し、必要な要素の制限と連続回数の観測を行う。 |
 | [library/adamw_bnb.py](../library/adamw_bnb.py) | 高い8bit切替閾値で使用するAdamWとその状態精度を定義する。 |
 | [library/grad_norm_guardian.py](../library/grad_norm_guardian.py) | 勾配ノルムを観測し、その試行でoptimizerを更新するか決める。 |
 | [library/avg_ckpt_util.py](../library/avg_ckpt_util.py) | 重みをCPUに複製し、平均に使う窓を保持する。 |
 | [library/promote_bank.py](../library/promote_bank.py) | raw重みと平均重みの採点に使うサンプルを選択・保持する。 |
 | [library/avg_training.py](../library/avg_training.py) | epoch末の候補の採点・昇格と、指定時のoptimizer状態リセットを行う。 |
+| [library/opportunity.py](../library/opportunity.py) | 画像ごとの提示、timestep、更新直前の学習率とoptimizer呼出の有無を記録する。 |
 | [library/group_loss.py](../library/group_loss.py) | 実際のsubsetに対応するグループ別lossを観測する。 |
 | [library/lora_rank_stats.py](../library/lora_rank_stats.py) | 更新後のLoRA重みから実効rankを測る。 |
 
@@ -81,7 +83,7 @@
 | [library/training_run.py](../library/training_run.py) | runフォルダを確保し、run ID・索引・状態を管理する。 |
 | [library/training_settings.py](../library/training_settings.py) | 要求・実効設定とGitリビジョン・依存環境の照合情報をrunに保存。 |
 | [library/training_run_weights.py](../library/training_run_weights.py) | runの保存先を解決し、保存した重みの役割・epoch到達位置・世代整理の結果を索引に登録する。実効保存間隔は共通trainerが解決する。 |
-| [library/lora_run_schema.py](../library/lora_run_schema.py) | 6種類のCSVの列、型、変換規則を定義する。 |
+| [library/lora_run_schema.py](../library/lora_run_schema.py) | 8種類のCSVの列、型、変換規則を定義する。 |
 | [library/training_diagnostics.py](../library/training_diagnostics.py) | 各観測をrunのCSVに書き出す。 |
 | [library/training_run_output.py](../library/training_run_output.py) | 学習ループからrunの作成・観測・出力確定を呼び出す。 |
 | [library/training_run_control.py](../library/training_run_control.py) | run controlのコマンド処理とサンプル生成の前後で、Pythonの乱数状態を保存・復元する。 |
@@ -112,7 +114,7 @@
 | [tools/lora_run_reader.py](../tools/lora_run_reader.py) | runの索引・設定・CSV・重みを読んで、同じrunのものか照合する。 |
 | [tools/lora_run_metrics.py](../tools/lora_run_metrics.py) | CSV整理で移した68項目を設定と観測値から復元する。 |
 | [tools/make_lora_diagnostic_report.py](../tools/make_lora_diagnostic_report.py) | runを選び、診断を生成するコマンドの入口。 |
-| [tools/lora_diagnostic_analysis.py](../tools/lora_diagnostic_analysis.py) | 6種類のCSVの診断集計をまとめる。 |
+| [tools/lora_diagnostic_analysis.py](../tools/lora_diagnostic_analysis.py) | 8種類のCSVの診断集計をまとめる。 |
 | [tools/lora_diagnostic_dq.py](../tools/lora_diagnostic_dq.py) | scopeと倍率を考慮し、通常DQ・自動DQの観測を集計する。 |
 | [tools/lora_diagnostic_rank.py](../tools/lora_diagnostic_rank.py) | rankの集計とヒートマップ用の値を作る。 |
 | [tools/lora_diagnostic_numbers.py](../tools/lora_diagnostic_numbers.py) | 診断で共用する数値の変換、移動平均、欠測処理。 |
@@ -149,11 +151,11 @@
 
 ## 3. 追加したテスト・検証コード
 
-追加した検証コード55件の内訳は、pytest用49件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
+追加した検証コード58件の内訳は、pytest用52件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
 
 自動テストは合成入力や一時ファイルを使う。手動試験では、重みの読戻しにはSDXLモデルとLoRA、Guardianの更新順の確認にはモデルとデータセット、診断の再生成には完走したrunを実行者が指定する。小さなLoRAの更新比較には合成テンソルを使う。
 
-### 学習・optimizer・DQの回帰テスト（21件）
+### 学習・optimizer・DQの回帰テスト（23件）
 
 | ファイル | 役割 |
 |---|---|
@@ -169,6 +171,8 @@
 | [tests/migration/test_dq_triton.py](../tests/migration/test_dq_triton.py) | Triton経路とfallback時の丸め・乱数・統計。 |
 | [tests/migration/test_grad_norm_guardian.py](../tests/migration/test_grad_norm_guardian.py) | Guardianの閾値、非有限値、勾配ノルムの計算。 |
 | [tests/migration/test_guardian_optimizer.py](../tests/migration/test_guardian_optimizer.py) | Guardian棄却とAMP overflowを区別し、更新順を検査。 |
+| [tests/migration/test_noise_order.py](../tests/migration/test_noise_order.py) | ノイズ抽選とTEの処理順、乱数列と保存情報の確認。 |
+| [tests/migration/test_adam_update_bound.py](../tests/migration/test_adam_update_bound.py) | TEのAdam更新上限・状態精度・境界値、観測だけの場合の動作を確認。 |
 | [tests/migration/test_adamw8bit_fast.py](../tests/migration/test_adamw8bit_fast.py) | Fastと標準optimizerの各更新・全状態・fallbackの一致。 |
 | [tests/migration/test_adamw_bnb.py](../tests/migration/test_adamw_bnb.py) | AdamWBnbの8bit切替閾値、32bit状態、棄却とreset。 |
 | [tests/migration/test_avg_window.py](../tests/migration/test_avg_window.py) | 平均窓への追加・破棄・元重みとの独立。 |
@@ -179,7 +183,7 @@
 | [tests/migration/test_console_progress.py](../tests/migration/test_console_progress.py) | 初期化時間を学習速度から除く進捗表示。 |
 | [tests/migration/test_sample_python_rng.py](../tests/migration/test_sample_python_rng.py) | 学習中のサンプル生成前後でPythonの乱数状態を保つ。 |
 
-### run・重み・CSVの回帰テスト（12件）
+### run・重み・CSVの回帰テスト（13件）
 
 | ファイル | 役割 |
 |---|---|
@@ -188,7 +192,8 @@
 | [tests/migration/test_training_settings_provenance.py](../tests/migration/test_training_settings_provenance.py) | clone・worktreeで設定に使うGitリビジョンを取得。 |
 | [tests/migration/test_run_control_output.py](../tests/migration/test_run_control_output.py) | run controlのメタデータと本家の共有sample出力先。 |
 | [tests/migration/test_run_output.py](../tests/migration/test_run_output.py) | 学習から設定とログへの接続、棄却時・無効時の出力。 |
-| [tests/migration/test_lora_run_csv.py](../tests/migration/test_lora_run_csv.py) | 6 CSVの型・引用符・改行・不完全な行の処理。 |
+| [tests/migration/test_opportunity.py](../tests/migration/test_opportunity.py) | 画像別の更新機会、見送り、過去のCSVと個別ログの診断を確認。 |
+| [tests/migration/test_lora_run_csv.py](../tests/migration/test_lora_run_csv.py) | 8 CSVの型・引用符・改行・不完全な行の処理。 |
 | [tests/migration/test_csv_field_decisions.py](../tests/migration/test_csv_field_decisions.py) | 固定したCSVの列順・保持・廃止の期待値と、実装上の6ヘッダーを照合。 |
 | [tests/migration/test_lora_run_metrics.py](../tests/migration/test_lora_run_metrics.py) | 復元対象68項目を固定データと照合し、実際の値・欠測を確認。 |
 | [tests/migration/test_reader_csv_fingerprint.py](../tests/migration/test_reader_csv_fingerprint.py) | 複数行のCSVレコードで、完結した部分だけハッシュ化。 |
@@ -248,7 +253,7 @@
 
 | ファイル | 役割 |
 |---|---|
-| [tests/migration/fixtures/csv-contract.json](../tests/migration/fixtures/csv-contract.json) | 6 CSVの列順と旧項目の保持・復元・廃止の期待値。自動テストから参照。 |
+| [tests/migration/fixtures/csv-contract.json](../tests/migration/fixtures/csv-contract.json) | 8 CSVの列順と旧項目の保持・復元・廃止の期待値。自動テストから参照。 |
 | [tests/migration/fixtures/promote-bank.json](../tests/migration/fixtures/promote-bank.json) | 旧版のpromote採点用サンプル選択の期待値。 |
 | [docs/migration/baseline/windows-cu130.lock.txt](migration/baseline/windows-cu130.lock.txt) | 検証したWindows/CUDAの依存一覧。学習時にこのファイルのハッシュを記録。 |
 | [requirements-gui.txt](../requirements-gui.txt) | 研究台帳・比較GUIなどの追加依存パッケージ。 |

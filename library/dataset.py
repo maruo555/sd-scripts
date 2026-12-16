@@ -491,6 +491,7 @@ class BaseDataset(torch.utils.data.Dataset):
         self.image_data: Dict[str, ImageInfo] = {}
         self.image_to_subset: Dict[str, Union[DreamBoothSubset, FineTuningSubset]] = {}
         self.record_promote_labels = False
+        self.record_opportunity = False
         self.dataset_index: Optional[int] = None  # index in the DatasetGroup, set by the group
 
         # True if any image has multiple caption candidates (enable_multiline_caption with separator lines).
@@ -1426,6 +1427,9 @@ class BaseDataset(torch.utils.data.Dataset):
         example["image_keys"] = bucket[image_index : image_index + bucket_batch_size]
         # (index of the dataset in the group, index of the subset in the dataset), the same order as `ss_datasets` in the metadata
         example["subset_indices"] = subset_indices
+        if self.record_opportunity:
+            # Captured in the worker. Only the training loop counts a consumed sample.
+            example["opportunity_position"] = (int(index), self.current_epoch)
         if class_tokens is not None:
             example["class_tokens"] = class_tokens
         return example

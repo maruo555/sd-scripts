@@ -19,6 +19,14 @@ def settings(parser, *argv):
     return config.resolve_training_config(parse_training_args(parser, ["--network_module", "networks.lora", *argv]))
 
 
+def test_opportunity_is_opt_in_and_observation_only(parser):
+    assert not settings(parser).values["opportunity_log"]
+    result = settings(parser, "--opportunity_log")
+    assert result.observation_features == {"opportunity_log"} and not result.changes_training
+    with pytest.raises(ValueError, match="gradient_accumulation_steps 1"):
+        settings(parser, "--opportunity_log", "--gradient_accumulation_steps", "2")
+
+
 def config_file(tmp_path, contents):
     path = tmp_path / "training.toml"
     path.write_text(toml.dumps(contents), encoding="utf-8")
@@ -256,3 +264,35 @@ def test_foreign_module_rejects_explicit_custom_settings(parser, tmp_path, sourc
             argv.extend(["--network_module", "networks.oft"])
     with pytest.raises(ValueError, match="dq_delta_bits"):
         parse_training_args(parser, argv)
+
+@pytest.mark.parametrize("source", ["cli", "toml"])
+def test_adam_bound_cli_and_metadata(parser, tmp_path, source):
+    args = dict(optimizer_type="AdamW8bitFast", adam_update_bound="te", adam_update_bound_log=True,
+                opportunity_log=True, downscale_freq_shift=True)
+    if source == "toml":
+        argv = ["--config_file", config_file(tmp_path, args)]
+    else:
+        argv = ["--optimizer_type", "AdamW8bitFast", "--adam_update_bound", "te",
+                "--adam_update_bound_log", "--opportunity_log", "--downscale_freq_shift"]
+    resolved = settings(parser, *argv)
+    assert resolved.training_features == {"optimizer_fast", "adam_update_bound", "downscale_freq_shift"}
+    assert resolved.observation_features == {"adam_update_bound_log", "opportunity_log"}
+    trainer = SdxlNetworkTrainer()
+    trainer.maruo_config = resolved
+    metadata = {}
+    trainer.update_metadata(metadata, None)
+    assert metadata["ss_adam_update_bound"] == "te"
+
+
+def test_adam_bound_restrictions(parser):
+    fast = ["--optimizer_type", "AdamW8bitFast"]
+    assert settings(parser).values["adam_update_bound"] == "off"
+    observation = settings(parser, *fast, "--adam_update_bound_log")
+    assert observation.observation_features == {"adam_update_bound_log"}
+    assert "adam_update_bound" not in observation.training_features
+    for opt in ("AdamWBnb", "AdamW8bit", "AdamW"):
+        with pytest.raises(ValueError, match="AdamW8bitFast"):
+            settings(parser, "--optimizer_type", opt, "--adam_update_bound", "te")
+    for invalid in (["--network_train_unet_only"], ["--full_fp16"], ["--resume", "checkpoint"]):
+        with pytest.raises(ValueError):
+            settings(parser, *fast, "--adam_update_bound_log", *invalid)
