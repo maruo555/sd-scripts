@@ -8,13 +8,13 @@ SDXL LoRAの独自機能を使った学習で、どの処理が重みを変え�
 |学習する層、学習率、計算精度を変える|[TE1・TE2](#encoders)、[SDXL UNet](#unet)|
 |重みを更新する、見送る、epoch末に候補を採用する|[optimizer](#optimizer)、[Guardian](#guardian)、[平均とpromote](#averaging)|
 |LoRAの出力を量子化する|[固定倍率・bits](#dq)、[自動倍率](#dq-auto)、[Triton](#triton)|
-|何が起きたか記録とファイルで確かめる|[6種類のCSV](#logging)、[run・設定・重み](#run-output)、[実行中の操作](#control)|
+|何が起きたか記録とファイルで確かめる|[8種類のCSV](#logging)、[run・設定・重み](#run-output)、[実行中の操作](#control)|
 
 <a id="scope"></a>
 
 ## 対象と1試行の順序
 
-学習挙動を変える独自機能は通常のAccelerateで使用します。DeepSpeedはbackward内で更新するため、CLI・TOMLやAccelerateの起動設定でDeepSpeedを有効にした場合、独自学習との併用は開始時にエラーになります。独自学習をすべてOFFにした場合は本家のDeepSpeed経路を使用できます。公開されている独自学習引数は、CLI・TOMLのどちらで指定しても、実効のネットワークモジュールが `networks.lora` であることが必要です。
+学習挙動を変える独自機能は通常のAccelerateで使用します。DeepSpeedはbackward内で更新するため、CLI・TOMLやAccelerateの起動設定でDeepSpeedを有効にした場合、独自学習との併用は開始時にエラーになります。`--opportunity_log` も DeepSpeed と併用できません。独自学習とこのログが無効の場合は本家の DeepSpeed 経路を使用できます。公開されている独自学習引数は、CLI・TOMLのどちらで指定しても、実効のネットワークモジュールが `networks.lora` であることが必要です。
 
 学習の入口は `sdxl_train_network.py --network_module networks.lora` です。独自機能で学習の挙動を変える構成は、1プロセス、勾配蓄積1、datasetのbatch size 1・実効 `network_multiplier=1.0` で、新しいrunとして開始します。datasetで同じ画像を何回学習するかは `num_repeats` で設定できます。TE出力のキャッシュ、inpainting学習、subsetの `diff_output_preservation`、optimizer途中状態からの `--resume` は、この構成の対象外です。常用例の `--cache_latents` は使用できます。本家の学習にrankやgroup lossなどの観測だけを加えた場合は、本家の `--resume` で再開でき、再開後の観測は新しいrunに記録します。既存LoRAを `--network_weights` で読み込む操作は、その重みを初期値とする新規学習です。
 
@@ -67,9 +67,57 @@ LRが0のグループはoptimizerの更新から外れます。すでに取り�
 
 ## LoRAを更新するoptimizer
 
-`AdamW8bitFast` はbitsandbytesのAdamW8bitの更新と状態形式を使います。対応する単一CUDAデバイスでは、小さいLoRAテンソルを1つ更新するたびにCPUが待つ処理をまとめ、optimizerの1ステップ末に同期します。条件に合わないケースではbitsandbytes標準の更新経路を使います。コンソールに選択した経路が表示されます。
+`AdamW8bitFast` はbitsandbytesのAdamW8bitの更新と状態形式を使います。対応する単一CUDAデバイスでは、小さいLoRAテンソルを1つ更新するたびにCPUが待つ処理をまとめ、optimizerの1ステップ末に同期します。上限と専用ログが無効であれば、条件に合わないケースではbitsandbytes標準の更新経路を使います。コンソールに選択した経路が表示されます。
 
 `AdamWBnb` も同じ同期の仕組みを使いますが、8bit状態へ切り替えるテンソルサイズの閾値を高く固定します。通常のLoRAでは32bitのoptimizer状態を使う選択肢です。両者ともoptimizer内部の選択であり、学習中のLoRA出力のbitsは[別途DQ](#dq)で選びます。たとえば `AdamW8bitFast` はDQを無効にした学習でも使えます。
+
+<a id="adam-update-bound"></a>
+
+### AdamW8bitFast の TE 更新上限
+
+SDXL LoRA のテキストエンコーダー（TE1・TE2）で、一度の更新で極端に大きく動く重みを成分ごとに抑えます。通常の学習コマンドに以下を加えます。
+
+```text
+--optimizer_type AdamW8bitFast --adam_update_bound te
+```
+
+| AdamW8bitFast に追加する引数 | 重みの処理 | 上限ログ |
+|---|---|---|
+| なし、または `--adam_update_bound off` | 従来どおり | なし |
+| `--adam_update_bound_log` | 従来どおり | `observe`。仮に補正した場合の差を含む |
+| `--adam_update_bound te` | TE の超過分を抑える | なし |
+| `--adam_update_bound te --adam_update_bound_log` | 同じ補正 | `te`。補正前の超過と補正量 |
+
+**なぜ TE だけか。** 勾配の向きを記憶する一次モーメント `m` と、勾配の二乗を記憶する二次モーメント `v` は、8bit で別々に丸められます。TE の LoRA では、同じブロックに大きな値があると、一部の成分で `m` が残っているのに `v` がゼロになり、次の更新の分母が小さくなる例を確認しました。このとき、丸めのない Adam では生じない大きさの更新が起こり得ます。
+
+U-Net にも同じ仕組みで超過が生じ得ます。U-Net 全体へ補正を広げたときの学習への影響と処理負荷は十分に検証できていません。そこで、過大な更新と補正の作用を確認した TE に適用範囲を絞っています。補正後の TE は次の学習に使われるので、その後の U-Net の勾配や仕上がりは変わり得ます。
+
+#### 上限の計算と処理順
+
+固定した `β₁, β₂`、ゼロ初期状態で、同じ勾配列を丸めずに記憶すると仮定します。各テンソルの実際の Adam 更新回数を `t` とし、最新の勾配を `i=0`、最初を `i=t−1` とします。バイアス補正後の一次・二次の係数は次の通りです。
+
+```text
+aᵢ = (1 − β₁) β₁ⁱ / (1 − β₁ᵗ)
+bᵢ = (1 − β₂) β₂ⁱ / (1 − β₂ᵗ)
+R  = √Σᵢ(aᵢ² / bᵢ)
+```
+
+Cauchy–Schwarz の不等式より `|Σᵢ aᵢ gᵢ| ≤ R √Σᵢ(bᵢ gᵢ²)` です。従って Adam の適応更新の倍率は最大でも `R` です。学習率を `η`、weight decay を `λ` とし、bitsandbytes の blockwise AdamW が適応更新の後に掛ける係数を `d = 1 − ηλ` とします。
+
+1. Guardian や AMP が更新を見送った回は補正しません。更新する場合は対象の重み `w` を控え、bitsandbytes の更新処理を実行します。
+2. 更新後の重みと `d × w` の差を成分ごとに調べます。有限な差の絶対値が `η × d × R` を FP32 の丸めの余裕を超えて上回った場合だけ、符号を保って上限まで戻します。
+3. 勾配と Adam の状態は書き換えません。学習率ゼロの回は Adam の回数だけ進み、上限の集計対象から外れます。
+
+Guardian は勾配を見て更新全体を見送ります。この機能は実行された更新のうち、TE の超過成分だけを扱います。LoRA の出力差分を量子化する DQ とは独立しており、bitsandbytes 本体の改変も不要です。NaN・Inf の修復や、同じ方向への累積移動の制限は行いません。画質向上や学習結果の再現を保証する機能ではありません。
+
+#### 適用条件とログの見方
+
+- `sdxl_train_network.py` と `networks.lora`、単一 CUDA デバイス・1プロセス・勾配蓄積1の新規学習で使います。上限と専用ログはどちらも `AdamW8bitFast` 専用です。`AdamW8bit` や `AdamWBnb`、`--resume` とは併用できません。高速経路を利用できない場合はエラーになります。
+- TE の学習対象のうち、パラメータが FP32 で、一次・二次モーメントがブロック単位の8bitのものが対象です。`--mixed_precision fp16` に対応し、`--full_fp16` と `--full_bf16` は対象外です。`skip_zeros=False`、固定の β を使ってください。学習率のウォームアップや減衰は可能です。
+- 開始時に TE 別の対象数を表示します。`min_8bit_size` 未満などの FP32 状態のテンソルや凍結対象は除き、対象ゼロなら停止します。学習中に対象の更新が一度もなければ、その旨を終了時に表示します。補正を使った通常の保存メタデータには `ss_adam_update_bound=te` が入ります。
+- `adam_bound.csv` は同じ TE・更新回数・上限条件のグループごとに1行です。`attempt_step` は試行番号、`optimizer_calls_after` は optimizer の呼出回数、`tensor_step` はそのテンソルの Adam 更新回数です。学習率が正の対象更新だけを記録します。
+- `over_count` は補正前に超過した要素数です。割合は全行の `over_count` の合計を `numel` の合計で割ります。`max_ratio` は上限に対する最大倍率、`max_streak` と `max_same_direction` は同じ成分での最長連続回数と同方向の最長連続回数です。
+- `prior_m_only_codes` は超過成分のうち直前の `m` のコードが非ゼロで `v` のコードがゼロだった数です。`correction_l2` は補正による変化の大きさです。ログを有効にすると統計計算と GPU からの転送が増えます。
 
 <a id="guardian"></a>
 
@@ -132,7 +180,7 @@ Triton指定があるだけで、すべての層が融合カーネルを通っ�
 
 <a id="logging"></a>
 
-## 6種類のCSVの読み分け
+## 8種類のCSVの読み分け
 
 各CSVは機能を有効にしたrunに作られます。欠けた観測や空欄を数値0として補わず、`run.json` の記録状態と併せて読みます。
 
@@ -142,10 +190,24 @@ Triton指定があるだけで、すべての層が融合カーネルを通っ�
 |`dq.csv`|指定間隔の同期試行で集めたdelta統計。両側を記録する場合は部位ごとに1行|同じ `attempt_step` の `scope`、`bits`、clip率と誤差|
 |`dq_auto.csv`|自動倍率の初期化または判定1回|観測scope、倍率の前後、warmup、判定理由|
 |`rank.csv`|100同期試行ごと、Guardianを通過した回のUNet LoRA 1モジュール|有効rank／設定rankの `rank_sat`、最も強い成分のエネルギー割合 `rank_top1`、総エネルギー `rank_energy`|
+|`adam_bound.csv`|TE の更新条件ごとの延べ要素数と超過数|[適用範囲・連続超過の見方](#adam-update-bound)|
+|`opportunity.csv`|画像ごとの試行・timestep・学習率・更新結果|[画像IDと学習機会の見方](#opportunity)|
 |`group_loss.csv`|勾配を同期した回の最後のバッチのloss。Guardianが棄却した回とlossが非有限の回は省く|groupとsubset、`timestep`、`bucket_reso`、loss、groupごとのEMAと観測数|
 |`promote.csv`|1 epochの候補判断または平均窓の内訳|採点・採用の件数を数えるときは `decision` 行を使用|
 
 group lossは `--group_loss_log` を指定し、dataset TOMLの `[[datasets.subsets]]` に `group = "standing"` のように名前を付けます。勾配蓄積が1なら各バッチが記録対象です。蓄積が2なら、2バッチごとに最後の1バッチのgroupとlossを記録します。グループごとの観測数とEMA（直前の値の重みは0.98）は、記録した行だけで更新し、同名のgroupを持つsubset間で共有します。`group` は `[general]` → `[[datasets]]` → `[[datasets.subsets]]` の順で内側の指定を優先します。継承元にも指定がない場合、または内側で空白名を指定した場合は `__ungrouped__` にまとまります。rankのTE1・TE2 LR列は実optimizerグループから得た学習率で、rank観測自体の対象はUNetです。run間で推移を並べるときの手順は[診断レポート](maruo_tools_ja.md#report)と[診断比較](maruo_tools_ja.md#viewer)にあります。
+
+<a id="opportunity"></a>
+
+### 画像ごとの学習機会を記録する
+
+`--opportunity_log` を追加すると、`opportunity.csv` に学習ループが実際に処理した画像を1提示につき1行記録します。データローダーの先読みは数えません。画像順も timestep の抽選も変更しません。上限補正や optimizer の種類には依存しません。SDXL の `networks.lora`、1プロセス、dataset の batch size 1、勾配蓄積1、DeepSpeed 無効で使います。
+
+- `dataset_index` と `subset_index` で所属を、`image_index` で dataset 内の画像キー昇順の番号（1始まり）を識別します。`image_id` は画像キーの SHA-256 の先頭16桁に `I` を付けた値です。この CSV に元の画像パスやキャプションは出ません。キーの変更で ID は変わります。ハッシュは完全な匿名化を保証しません。
+- `timestep` は学習に使った拡散時刻です。過去の CSV と列を合わせるため `sampled_timestep` と `biased_timestep` にも同じ値を記録します。`attempt_step` は見送りも含む試行番号です。
+- `outcome` が `guardian_skip` は Guardian の見送り、`amp_skip` は混合精度での見送り、`optimizer_step` は optimizer を呼び出した回です。`optimizer_calls_after` はこの実行での累積呼出回数です。
+- 画像ごとに `outcome=optimizer_step` かつ `lr_nonzero=true` を数えると、少なくとも1グループの学習率がゼロでなかった更新機会が分かります。部位ごとの学習率は `unet_lr_min`・`unet_lr_max` と同様に TE1・TE2 でも記録します。全ての部位が更新されたことや、その画像の学習効果の強さまでは分かりません。
+- 更新結果を確認できない場合は `unknown` とし、以降の累積呼出回数を空欄にします。旧形式の21列・22列も読み取れます。足りない timestep 列は直前の段階の値で補います。
 
 <a id="run-output"></a>
 
