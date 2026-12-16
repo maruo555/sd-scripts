@@ -1492,6 +1492,8 @@ class BaseDataset(torch.utils.data.Dataset):
         example["class_tokens"] = class_tokens_list
         example["bucket_resos"] = bucket_resos
         example["image_keys"] = bucket[image_index : image_index + bucket_batch_size]
+        if getattr(self, "record_opportunity", False):
+            example["opportunity_position"] = (int(index), self.current_epoch)
         return example
 
     def get_item_for_caching(self, bucket, bucket_batch_size, image_index):

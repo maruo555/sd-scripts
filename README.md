@@ -77,7 +77,10 @@ py -3.10 -m venv venv
 
 | オプション | 既定値 | 主な効果 | 実装箇所／備考 |
 |------------|:------:|----------|----------------|
-| `--optimizer_type AdamW8bitFast` | 無効 | **LoRA向けAdamW8bit同期集約版**。bitsandbytesと同じ更新・stateを維持し、parameterごとのCUDA同期をstep末尾の1回へまとめる。 | 実験用。単GPU・non-paged CUDAで自動高速化し、非対応条件はstock AdamW8bitへfallback。fork不要。詳細: [docs/adamw8bit_fast-ja.md](docs/adamw8bit_fast-ja.md) |
+| `--optimizer_type AdamW8bitFast` | 無効 | **LoRA向けAdamW8bit同期集約版**。上限と専用ログを省略すると、bitsandbytesと同じ更新・stateを維持し、parameterごとのCUDA同期をstep末尾の1回へまとめる。 | 実験用。単GPU・non-paged CUDAで自動高速化し、非対応条件はstock AdamW8bitへfallback。fork不要。詳細: [docs/adamw8bit_fast-ja.md](docs/adamw8bit_fast-ja.md) |
+| `--adam_update_bound {off,te}` | `off` | `te` で TE1・TE2 の8bit状態の LoRA に更新量の上限を適用。 | SDXL LoRA、AdamW8bitFast 専用。[TE に限定する理由と計算式](docs/sdxl_step_controls-ja.md#adam-update-bound) |
+| `--adam_update_bound_log` | 無効 | TE の上限超過や連続回数を記録。補正を切ったまま観測可能。 | AdamW8bitFast 専用。[ログの読み方](docs/sdxl_step_controls-ja.md#adam-update-bound) |
+| `--opportunity_log` | 無効 | 画像別の timestep、学習率、optimizer 呼出、Guardian・AMP の見送りを記録。 | SDXL LoRA、1画像・勾配蓄積1。[画像別ログ](docs/sdxl_step_controls-ja.md#opportunity) |
 | `--optimizer_type AdamWBnb` | 無効 | **bitsandbytes AdamWの32-bit state版**。PyTorch AdamWとbitsandbytes AdamWには、演算順序や丸め位置の違いによる微小な数値差がある。本フォークでの学習実験ではAdamW8bitの方が好ましい結果を示し、さらに同じbitsandbytes更新を32-bit stateで使う条件では、より好ましい結果となる可能性が見られたため追加。 | `--optimizer_type AdamW8bitFast --optimizer_args "min_8bit_size=2147483647"`と同等で、AdamW8bitFastの同期集約ルートを使用する。知覚的な優劣は本フォークの特定データ・学習設定での実験結果であり、一般的な優位性を保証するものではない。 |
 | `--downscale_freq_shift` | `0.0` | **時間埋め込みの周波数ダウンスケール**を 1.0 (従来値) に戻す。キャラクター LoRA で *identity* が定着しやすい傾向。 | `library/sdxl_original_unet.py`<br>本家 PR #1187 で 1.0→0.0 に変更された挙動を選択式に復活。|
 | `--te_mlp_fc_only` | 全層 | Text Encoder の学習対象を **MLP (全結合) 層だけ**に限定。キーワードベースのキャラ LoRA で“語彙を固めつつ柔軟性を保つ”目的。 | 本家 PR #1964 以前の挙動を再現。|

@@ -2,6 +2,8 @@
 
 ## 概要
 
+以下は追加の上限補正と観測を省略した場合の説明です。SDXL LoRA で `--adam_update_bound te` や `--adam_update_bound_log` を使う場合は高速経路が必須です。ログの集計には追加の同期が生じます。[TE だけを対象にする理由・計算式・使い方](sdxl_step_controls-ja.md#adam-update-bound)をご覧ください。
+
 `AdamW8bitFast`は、bitsandbytesの`AdamW8bit`と同じparameter更新・optimizer stateを使いながら、CUDA同期回数だけを削減する実験用optimizerです。
 
 bitsandbytesのforkや、venv内の`site-packages`の書き換えは不要です。このリポジトリ内の [library/adamw8bit_fast.py](../library/adamw8bit_fast.py) が`bnb.optim.AdamW8bit`を継承します。

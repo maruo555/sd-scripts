@@ -4,7 +4,7 @@ import torch
 from library.device_utils import init_ipex, clean_memory_on_device
 init_ipex()
 
-from library import sdxl_model_util, sdxl_train_util, train_util
+from library import sdxl_model_util, sdxl_step_controls, sdxl_train_util, train_util
 import train_network
 import library.maruo_global_config as maruoCfg
 from library.utils import setup_logging
@@ -189,6 +189,7 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
 def setup_parser() -> argparse.ArgumentParser:
     parser = train_network.setup_parser()
     sdxl_train_util.add_sdxl_training_arguments(parser)
+    sdxl_step_controls.add_arguments(parser)
     parser.add_argument(
         "--downscale_freq_shift",
         action="store_true",

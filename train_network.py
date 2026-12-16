@@ -28,6 +28,7 @@ from diffusers import DDPMScheduler
 from library import deepspeed_utils, model_util
 
 import library.train_util as train_util
+from library import sdxl_step_controls
 from library import training_settings
 from library.train_util import DreamBoothDataset
 import library.config_util as config_util
@@ -1119,6 +1120,9 @@ class NetworkTrainer:
             observer(event, **state)
 
     def train(self, args):
+        use_step_controls = sdxl_step_controls.enabled(args)
+        if use_step_controls and not self.is_sdxl:
+            raise ValueError("TE update controls and --opportunity_log require sdxl_train_network.py")
         requested_training_args = training_settings.snapshot(vars(args))
         # Opt-in only: leave the legacy scope/setter behavior unchanged.
         from library.dq_mul_policy import MulPolicy, fixed_policy_resume_record, validate_fixed_policy_resume, fixed_policy_resume_load_context
@@ -1839,6 +1843,8 @@ class NetworkTrainer:
             ), "when caching latents, either color_aug or random_crop cannot be used / latentをキャッシュするときはcolor_augとrandom_cropは使えません"
 
         self.assert_extra_args(args, train_dataset_group)
+        if use_step_controls:
+            sdxl_step_controls.validate(args, train_dataset_group)
 
         # acceleratorを準備する
         logger.info("preparing accelerator")
@@ -2774,6 +2780,8 @@ class NetworkTrainer:
             metadata["ss_dq_mul_assignments_sha256"] = dq_mul_policy_record["assignments_sha256"]
             metadata["ss_dq_mul_policy_version"] = "1"
 
+        if getattr(args, "adam_update_bound", "off") == "te":
+            metadata["ss_adam_update_bound"] = "te"
         metadata["ss_dq_delta_scope"] = getattr(args, "dq_delta_scope", "both")
         metadata["ss_dq_delta_log_scope"] = dq_log_scope
         metadata["ss_dq_delta_auto_scope"] = dq_auto_scope
@@ -2865,6 +2873,12 @@ class NetworkTrainer:
             settings_dataset_batches = training_settings.dataset_batch_settings(
                 getattr(train_dataset_group, "datasets", None), accelerator.num_processes, args.gradient_accumulation_steps,
             )
+        step_controls = None
+        if use_step_controls:
+            step_controls = sdxl_step_controls.StepControls(
+                args, accelerator, network, optimizer, train_dataset_group,
+                train_util.default_if_none(args.output_name, train_util.DEFAULT_LAST_OUTPUT_NAME),
+            )
         del train_dataset_group
 
         # prepare gradient skipping if enabled (複数 GPUではrankごとに判定がズレる恐れありらしい)
@@ -2943,6 +2957,8 @@ class NetworkTrainer:
                 num_processes=accelerator.num_processes, weight_dtype=str(weight_dtype), save_dtype=str(save_dtype),
                 te_lr_after=self._te_lr_after_cfg, te_freeze=self._te_freeze_cfg,
             )
+            if step_controls is not None:
+                settings_runtime["sdxl_step_controls"] = step_controls.settings
             training_settings.finish_record(
                 settings_record, args, optimizer, lr_descriptions, settings_created_groups, metadata, settings_runtime,
             )
@@ -3796,6 +3812,8 @@ class NetworkTrainer:
                     accelerator.backward(loss)
                     self._notify_training_observer("after_backward", loss=loss, global_step=global_step)
                     loss_scalar = loss.detach().item()
+                    if step_controls is not None:
+                        step_controls.observe(batch, step_timestep, step)
                     skip_step = False
                     if check_gradients_and_skip_update(network, epoch, step, loss_scalar):
                         accelerator.print(
@@ -3836,6 +3854,8 @@ class NetworkTrainer:
                                     exclude_param_ids=self._te_frozen_param_ids,
                                 )
                 current_loss = loss_scalar
+                if step_controls is not None:
+                    step_controls.finish(epoch + 1, global_step + 1, skip_step, accelerator.optimizer_step_was_skipped)
                 self._notify_training_observer(
                     "after_training_step", global_step=global_step + 1,
                     epoch=epoch + 1, loss=loss_scalar,
@@ -4523,6 +4543,8 @@ class NetworkTrainer:
                 accelerator.log(logs, step=epoch + 1)
 
             _group_flush_step_buffer(force=True, current_global_step=global_step)
+            if step_controls is not None:
+                step_controls.flush()
 
             if group_loss_log_enabled and group_loss_epoch_summary and group_loss_tracker is not None:
                 if accelerator.is_main_process:
@@ -4778,6 +4800,8 @@ class NetworkTrainer:
         if is_main_process:
             network = accelerator.unwrap_model(network)
 
+        if step_controls is not None:
+            step_controls.close()
         accelerator.end_training()
 
         if is_main_process and (args.save_state or args.save_state_on_train_end):
