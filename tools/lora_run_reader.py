@@ -54,7 +54,11 @@ def read_csv(path, kind):
         with Path(path).open("rb") as stream:
             lines = _Lines(stream)
             reader = csv.reader(lines, strict=True)
-            if tuple(next(reader, ())) != columns or not lines.terminated:
+            header = tuple(next(reader, ()))
+            if kind == "opportunity" and header in (columns[:-1], columns[:-2]):
+                # Earlier runs predate the bias stage or both adjustment stages.
+                columns = header
+            if header != columns or not lines.terminated:
                 raise ValueError("incomplete or unsupported CSV header")
             result.source_bytes, result.sha256 = lines.byte_count, lines.sha.hexdigest()
             for cells in reader:
@@ -74,6 +78,9 @@ def read_csv(path, kind):
                         result.invalid_cells += 1
                         if result.invalid_cells <= 10:
                             result.issues.append(f"line {reader.line_num}: invalid {column}")
+                if kind == "opportunity":
+                    data.setdefault("sampled_timestep", data["timestep"])
+                    data.setdefault("biased_timestep", data["sampled_timestep"])
                 result.rows.append(data)
     except FileNotFoundError:
         result.status = "missing"
@@ -129,6 +136,9 @@ class RunReader:
         return owned_path(self.run.directory, item["path"]), item
 
     def stream(self, kind):
+        # Older runs have no entries for optional logs.
+        if kind in ("opportunity", "adam_bound") and kind not in self.index["artifacts"]:
+            return CsvResult(kind, "disabled")
         try:
             path, info = self.artifact(kind, VERSION)
             if info["status"] == "disabled":

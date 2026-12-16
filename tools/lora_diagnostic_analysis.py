@@ -1,5 +1,6 @@
-"""Numerical interpretation of the six indexed training logs. HTML is produced separately."""
+"""Numerical interpretation of indexed training logs. HTML is produced separately."""
 from collections import Counter
+import hashlib
 
 from tools.lora_diagnostic_dq import analyze_dq
 from tools.lora_diagnostic_numbers import mean_tail, moving_average, safe_float
@@ -76,6 +77,88 @@ def analyze_promote(rows, resolved=None):
                 applied=sum(r["promote_applied"] is True for r in output))
 
 
+def analyze_adam_bound(rows):
+    """Count element-updates, keeping observe-only rows separate from corrected rows."""
+    by_scope = {}
+    omitted = 0
+    for row in rows:
+        key = row.get("scope"), row.get("mode")
+        size, hits = row.get("numel"), row.get("over_count")
+        streak, same = row.get("max_streak"), row.get("max_same_direction")
+        if (key[0] not in ("te1", "te2") or key[1] not in ("te", "observe")
+                or None in (size, hits, streak, same) or size <= 0 or not 0 <= hits <= size or not 0 <= same <= streak):
+            omitted += 1
+            continue
+        group = by_scope.setdefault(key, dict(scope=key[0], mode=key[1], numel=0, over_count=0,
+                                              max_streak=0, max_same_direction=0))
+        group["numel"] += size
+        group["over_count"] += hits
+        group["max_streak"] = max(group["max_streak"], streak)
+        group["max_same_direction"] = max(group["max_same_direction"], same)
+    groups = [by_scope[k] for k in sorted(by_scope)]
+    for group in groups:
+        group["over_ppm"] = 1e6 * group["over_count"] / group["numel"]
+    return dict(groups=groups, omitted=omitted)
+
+
+def analyze_opportunity(rows):
+    """Use presented counts for the null allocation, including both kinds of rejection."""
+    ordered, _ = unique_rows(rows, ("attempt_step",))
+    required = ("epoch", "dataset_index", "subset_index", "image_id", "image_index", "timestep", "lr_nonzero")
+    outcomes = ("optimizer_step", "guardian_skip", "amp_skip", "unknown")
+    valid = [r for r in ordered if all(r.get(k) is not None for k in required)
+             and r["outcome"] in outcomes and r["timestep"] >= 0]
+
+    def stratum(r):
+        return r["epoch"], r["dataset_index"], r["bucket_reso"]
+
+    size = Counter(stratum(r) for r in valid)
+    low = Counter(stratum(r) for r in valid if r["timestep"] < 100)
+    images, last = {}, {}
+    totals = Counter()
+    image_order, timestep_order = hashlib.sha256(), hashlib.sha256()
+    gaps = 0
+    previous = None
+    for r in valid:
+        step = r["attempt_step"]
+        if previous is not None and step != previous + 1:
+            gaps += 1
+            last.clear()
+        previous = step
+        key = r["dataset_index"], r["subset_index"], r["image_id"]
+        image_order.update(f"{key[0]},{key[1]},{key[2]}\n".encode())
+        timestep_order.update(f"{r['timestep']}\n".encode())
+        if key not in images:
+            images[key] = {k: r[k] for k in ("dataset_index", "subset_index", "image_id", "image_index", "bucket_reso")}
+            images[key].update(counts=Counter(), expected_low=0., lr_sum={})
+        image = images[key]
+        image["expected_low"] += low[stratum(r)] / size[stratum(r)]
+        distance = step - last[key] if key in last else None
+        last[key] = step
+        called = r["outcome"] == "optimizer_step"
+        for counts in (totals, image["counts"]):
+            counts["presented"] += 1
+            counts[r["outcome"]] += 1
+            counts["nonzero_steps"] += int(called and r["lr_nonzero"])
+            counts["adjacent"] += int(distance == 1)
+            counts["within_four"] += int(distance is not None and distance <= 4)
+            for cutoff in (50, 100, 200):
+                if r["timestep"] < cutoff:
+                    counts[f"lt{cutoff}"] += 1
+                    counts[f"lt{cutoff}_{r['outcome']}"] += 1
+                    counts[f"lt{cutoff}_nonzero_steps"] += int(called and r["lr_nonzero"])
+        if called:
+            for component in ("unet", "te1", "te2"):
+                for suffix in ("min", "max"):
+                    field = f"{component}_lr_{suffix}"
+                    value = safe_float(r[field])
+                    if value is not None:
+                        image["lr_sum"][field] = image["lr_sum"].get(field, 0.) + value
+    ordered_images = sorted(images.values(), key=lambda item: (item["dataset_index"], item["image_index"]))
+    return dict(images=ordered_images, counts=totals, omitted=len(rows) - len(valid), gaps=gaps,
+                image_order_sha256=image_order.hexdigest(), timestep_order_sha256=timestep_order.hexdigest())
+
+
 def analyze_streams(reader, streams, resolved, window=100, module_param_counts=None):
     result = dict(
         grad=analyze_gradient(streams["gradient"].rows, window),
@@ -87,6 +170,16 @@ def analyze_streams(reader, streams, resolved, window=100, module_param_counts=N
     observed = len(result["grad"]["rows"]) + sum(map(len, result["dq"]["scope_rows"].values()))
     observed += len(result["dq"]["events"]) + len(result["rank"]["rows"]) + len(result["rank"]["incomplete"])
     observed += len(result["group_loss"]["rows"]) + len(result["promote"]["rows"])
+    if "opportunity" in streams and streams["opportunity"].status != "disabled":
+        stats = analyze_opportunity(streams["opportunity"].rows)
+        adopted = [r["epoch"] for r in result["promote"]["rows"] if r["promote_applied"] is True]
+        result["opportunity"] = dict(stats, status=streams["opportunity"].status, promoted_epochs=adopted)
+        observed += stats["counts"]["presented"]
+    if "adam_bound" in streams and streams["adam_bound"].status != "disabled":
+        stream = streams["adam_bound"]
+        stats = analyze_adam_bound(stream.rows)
+        result["adam_bound"] = dict(stats, status=stream.status)
+        observed += len(stream.rows) - stats["omitted"]
     if not observed:
         statuses = ", ".join(f"{k}={v.status} ({len(v.rows)} rows)" for k, v in streams.items())
         raise ValueError(f"No usable diagnostic observations in this run: {statuses}")

@@ -33,7 +33,7 @@ class RunOutput:
         self.run = run
         self.requested = requested
         self.provenance = source_identity(Path(__file__).resolve().parents[1])
-        self.writer = self.rank = self.group = None
+        self.writer = self.rank = self.group = self.opportunity = None
         self.finished = False
         save_settings(run, requested, provenance=self.provenance)
 
@@ -47,9 +47,14 @@ class RunOutput:
             self.rank = RankObserver(network, optimizer)
         if v["group_loss_log"]:
             self.group = GroupLossObserver(dataset)
+        if v.get("opportunity_log"):
+            from library.opportunity import OpportunityObserver
+            self.opportunity = OpportunityObserver(dataset, network, optimizer)
         auto = dq.auto_controller if dq is not None else None
         promote = v["avg_cp"] and v["avg_cp_mode"] == "promote"
         active = {"rank": self.rank is not None, "group_loss": self.group is not None, "gradient": bool(v["grad_norm_mode"]),
+                  "opportunity": self.opportunity is not None,
+                  "adam_bound": v.get("adam_update_bound_log", False),
                   "dq": dq is not None and v["dq_delta_log"], "dq_auto": auto is not None, "promote": promote}
         self.writer = RunCsvWriter(self.run, [k for k, enabled in active.items() if enabled],
                                    expected_modules_by_scope={"unet": self.rank.module_names} if self.rank else {})
@@ -78,6 +83,8 @@ class RunOutput:
                          patience=v["avg_shadow_patience"], margin=v["avg_shadow_margin"], begin_fraction=v["avg_begin"],
                          reset_stats=v["avg_reset_stats"]),
         )
+        if self.opportunity is not None:
+            resolved["opportunity"] = dict(self.opportunity.settings, training_seed=args.seed)
         save_settings(self.run, self.requested, resolved=resolved, provenance=self.provenance)
 
     def gradient(self, epoch, batch_index, observation, loss, scaler):
@@ -106,6 +113,11 @@ class RunOutput:
     def finish(self, status):
         if not self.finished:
             complete = self.writer.close(interrupted=status == "failed") if self.writer else False
+            if self.opportunity is not None and self.writer is not None:
+                # Rich log rendering can consume Python's training RNG. Print once on the main process.
+                print(f"opportunity.csv: {self.writer.counts['opportunity']} confirmed rows, "
+                      f"{self.opportunity.calls} known optimizer calls, {self.opportunity.unknown} unknown outcomes, "
+                      f"{'complete' if complete else 'partial'}")
             self.run.finish(status if complete or status != "completed" else "failed", "complete" if complete else "partial")
             self.finished = True
         return bool(status == "completed" and self.writer and not self.writer.failed)

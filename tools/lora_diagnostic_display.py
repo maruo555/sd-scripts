@@ -207,6 +207,77 @@ def render_settings(settings):
     return panel("学習設定", content)
 
 
+def render_adam_bound(data):
+    if not data:
+        return ""
+    body = ""
+    if data["status"] != "complete" or data["omitted"]:
+        body += f"<p>記録の状態 {text(data['status'])}、集計から除外した行数 {text(data['omitted'])}。</p>"
+    rows = []
+    for group in data["groups"]:
+        rows.append([text(group["scope"].upper()), "補正" if group["mode"] == "te" else "観測のみ",
+                     f"{group['numel']:,}", f"{group['over_count']:,}", f"{group['over_ppm']:.3f}",
+                     text(group["max_streak"]), text(group["max_same_direction"])])
+    if rows:
+        body += table(["対象", "動作", "延べ要素数", "上限超過", "超過数 / 100万要素", "最長連続", "同方向の最長連続"],
+                      rows, range(2, 7))
+        body += ("<p class='sub'>正の学習率で更新した8bit状態の要素について、補正前の超過を集計します。"
+                 "連続回数は同じ要素での記録です。観測のみの場合は重みを補正しません。</p>")
+    else:
+        body += "<p>集計できるテキストエンコーダーの更新記録はありません。</p>"
+    return panel("AdamW8bitFast の更新上限", body, "adam_bound")
+
+
+def render_opportunity(data):
+    if not data:
+        return ""
+    total = data["counts"]
+    body = ""
+    if data["status"] != "complete" or data["omitted"] or data["gaps"]:
+        body += (f"<p>一部の記録だけを集計しています。状態 {text(data['status'])}、"
+                 f"除外 {text(data['omitted'])} 行、提示番号の途切れ {text(data['gaps'])} か所。</p>")
+    body += (f"<p>{len(data['images'])} 画像、{total.get('presented', 0):,} 提示。"
+             f"同じ画像の連続は {total.get('adjacent', 0):,} 回。"
+             f"optimizer 呼出のうち学習率が非ゼロのグループがあった回は {total.get('nonzero_steps', 0):,} 回です。</p>")
+    summary = []
+    for label, prefix in (("全体", ""), ("t < 50", "lt50"), ("t < 100", "lt100"), ("t < 200", "lt200")):
+        keys = ("optimizer_step", "nonzero_steps", "guardian_skip", "amp_skip", "unknown")
+        summary.append([text(label), text(total.get(prefix or "presented", 0))] +
+                       [text(total.get(f"{prefix}_{k}" if prefix else k, 0)) for k in keys])
+    body += table(["範囲", "提示", "optimizer 呼出", "うち学習率非ゼロ", "Guardian 見送り", "AMP 見送り", "不明"],
+                  summary, range(1, 7))
+    body += ("<p class='sub'>t は画像に足すノイズの段階です。範囲は重複します。"
+             "呼出には学習率ゼロの回も含みます。回数から重みの変化量や画質は判断できません。</p>")
+    if data["promoted_epochs"]:
+        body += "<p>平均を採用した epoch　" + "、".join(map(text, data["promoted_epochs"])) + "</p>"
+    rows, rates = [], []
+    for image in data["images"]:
+        counts = image["counts"]
+        label = f"D{image['dataset_index']} / #{image['image_index']}"
+        row = [f"<span title='{text(image['image_id'])}'>{text(label)}</span>", text(image["bucket_reso"])]
+        row.extend(text(counts.get(k, 0)) for k in ("presented", "optimizer_step", "guardian_skip", "amp_skip", "unknown",
+                                                   "adjacent", "within_four", "lt100"))
+        row.extend([f"{image['expected_low']:.1f}", text(counts.get("lt100_optimizer_step", 0)),
+                    text(counts.get("lt100_nonzero_steps", 0))])
+        rows.append(row)
+        lr = image["lr_sum"]
+        rates.append([text(label), text(image["image_id"]), text(counts.get("nonzero_steps", 0))] +
+                     [number(lr.get(f"{component}_lr_{suffix}"))
+                      for component in ("unet", "te1", "te2") for suffix in ("min", "max")])
+    body += table(["画像", "解像度", "提示", "呼出", "Guardian", "AMP", "不明", "連続", "4回以内",
+                   "t < 100 提示", "期待数", "t < 100 呼出", "うち学習率非ゼロ"], rows, range(2, 13))
+    body += ("<p class='sub'>D は dataset 番号、# は画像キーの昇順で付けた番号です。Guardian と AMP は見送り回数。"
+             "「4回以内」は直前の4提示に同じ画像があった回数で、連続を含みます。"
+             "期待数は同じ epoch・dataset・解像度の中で t を無作為に割り当てた場合の平均です。</p>")
+    lr_table = table(["画像", "画像ID", "非ゼロ呼出", "UNet 最小", "UNet 最大", "TE1 最小", "TE1 最大",
+                      "TE2 最小", "TE2 最大"], rates, range(2, 9))
+    body += details("画像IDと学習率の累計", "<p>呼出直前の学習率を部位別に集計。グループが複数なら各回の最小・最大をそれぞれ合計します。</p>" + lr_table)
+    body += details("別の学習と画像順・t 順を照合する", table(["有効行の順番", "SHA-256"], [
+        ["画像", text(data["image_order_sha256"])], ["t", text(data["timestep_order_sha256"])]
+    ]))
+    return panel("画像別の学習機会", body, "opportunity")
+
+
 def render_body(report, notes, heatmaps=""):
     """Render visible sections, leaving numerical diagnostics and raw JSON intact."""
     diagnostics = report.get("diagnostics") or {}
@@ -247,6 +318,8 @@ def render_body(report, notes, heatmaps=""):
 
     if missing_checks:
         body += details("算出できなかった診断項目", "<ul>" + "".join("<li>" + text(v) + "</li>" for v in missing_checks) + "</ul>")
+    body += render_adam_bound(report.get("adam_bound"))
+    body += render_opportunity(report.get("opportunity"))
     body += render_settings(report.get("training_settings"))
 
     errors = [report.get(k) for k in ("lora_error", "lora_trend_error") if report.get(k)]

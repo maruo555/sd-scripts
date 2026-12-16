@@ -20,6 +20,8 @@ class RunCsvWriter:
         if unknown:
             raise ValueError(f"Unknown CSV streams: {unknown}")
         for kind, header in HEADERS.items():
+            if kind in ("opportunity", "adam_bound") and kind not in self.enabled:
+                continue
             path = run.directory / f"{kind}.csv"
             details = {}
             if kind == "rank" and kind in self.enabled:
@@ -49,6 +51,9 @@ class RunCsvWriter:
         if kind == "gradient":
             if encoded and int(encoded[-1][1]) % 100 == 0:
                 self.flush(kind)
+        elif kind in ("opportunity", "adam_bound"):
+            if len(self.pending[kind]) >= 100:
+                self.flush(kind)
         elif kind == "group_loss":
             if attempt_step is not None:
                 self.after_attempt(attempt_step)
@@ -62,6 +67,8 @@ class RunCsvWriter:
 
     def end_epoch(self, step):
         self.flush("group_loss")
+        self.flush("opportunity")
+        self.flush("adam_bound")
         self.group_flush_step = step
 
     def _write_rows(self, kind, rows):

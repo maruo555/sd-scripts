@@ -136,7 +136,8 @@ def _tiny_trainer(tmp_path, monkeypatch, mode):
             return accumulation
 
         def __getitem__(self, index):
-            return {"loss_weights": torch.ones(1), "subset_indices": [(0, 0)]}
+            return {"loss_weights": torch.ones(1), "subset_indices": [(0, 0)], "image_keys": ["sample"],
+                    "opportunity_position": (index, self.current_epoch)}
 
     class Model(torch.nn.Sequential):
         @property
@@ -165,7 +166,9 @@ def _tiny_trainer(tmp_path, monkeypatch, mode):
     for strategy in (strategy_base.TokenizeStrategy, strategy_base.LatentsCachingStrategy,
                      strategy_base.TextEncodingStrategy, strategy_base.TextEncoderOutputsCachingStrategy):
         monkeypatch.setattr(strategy, "_strategy", None)
-    monkeypatch.setattr(dataset, "load_arbitrary_dataset", lambda args: TinyDataset((64, 64), 1))
+    tiny = TinyDataset((64, 64), 1)
+    tiny.image_data["sample"] = NS(num_repeats=1, bucket_reso=(64, 64))
+    monkeypatch.setattr(dataset, "load_arbitrary_dataset", lambda args: tiny)
     monkeypatch.setattr(
         train_network.accelerator_setup, "prepare_accelerator",
         lambda args: Accelerator(cpu=True, gradient_accumulation_steps=args.gradient_accumulation_steps),
@@ -180,7 +183,7 @@ def _tiny_trainer(tmp_path, monkeypatch, mode):
     def backward(args, accelerator, batch, text_encoders, unet, network, *unused):
         loss = unet(torch.ones(1, 2)).sum()
         accelerator.backward(loss)
-        if accumulation == 2:
+        if sdxl:
             trainer.training_session.observe_target(batch, None, torch.tensor([len(batches)]), None, None)
         if len(batches) == 1 and accumulation == 1:
             next(p for p in network.parameters() if p.grad is not None).grad.fill_(300_000)
@@ -189,6 +192,46 @@ def _tiny_trainer(tmp_path, monkeypatch, mode):
 
     monkeypatch.setattr(trainer, "forward_backward", backward)
     return trainer, args, batches
+
+
+def test_opportunity_logging_preserves_optimizer_and_rng(tmp_path, monkeypatch):
+    import random
+    import numpy as np
+
+    def train(log, name):
+        root = tmp_path / name
+        with monkeypatch.context() as patch:
+            # The fixture constructs the frozen base model before the trainer sets args.seed.
+            torch.manual_seed(37)
+            random.seed(37)
+            np.random.seed(37)
+            trainer, args, batches = _tiny_trainer(root, patch, "sdxl-guardian")
+            if log:
+                args.opportunity_log = True
+            trainer.train(args)
+            state = np.random.get_state()
+            rng = random.getstate(), (state[1].tobytes(), state[2:]), torch.get_rng_state().numpy().tobytes()
+            directory, = root.iterdir()
+            reader = RunReader(directory)
+            result = reader.stream("opportunity")
+            if log:
+                assert result.status == "complete"
+                assert [r["outcome"] for r in result.rows] == ["optimizer_step", "guardian_skip", "optimizer_step"]
+                assert [r["optimizer_calls_after"] for r in result.rows] == [1, 1, 2]
+                assert [r["timestep"] for r in result.rows] == [0, 1, 2]
+                assert [r["attempt_step"] for r in result.rows] == [1, 2, 3]
+                assert reader.settings()[0]["opportunity"]["training_seed"] == 12
+            else:
+                assert result.status == "disabled" and not (directory / "opportunity.csv").exists()
+            return rng, batches, load_file(str(directory / "test.safetensors"))
+
+    # First-time Accelerator initialization can consume Python RNG before open_run.
+    train(False, "warmup")
+    baseline, logged = train(False, "off"), train(True, "on")
+    assert baseline[1] == logged[1]
+    assert all(a == b for a, b in zip(baseline[0], logged[0]))
+    assert baseline[2].keys() == logged[2].keys()
+    assert all(torch.equal(baseline[2][k], logged[2][k]) for k in baseline[2])
 
 
 @pytest.mark.parametrize("mode", ["common", "sdxl-guardian", "sdxl-observation"])

@@ -40,17 +40,25 @@ class SdxlLoraTraining:
         self.dq = self.guardian = None
         self.bank = self.capture = self.score = None
         self.group_timesteps = self.created_groups = None
+        self.bound_optimizer = self.update_bound = None
 
     def validate_dataset(self, blueprint):
         if self.config.changes_training:
             config_util.validate_custom_training_datasets(blueprint)
 
     def prepare_dataset(self, group):
+        if "opportunity_log" in self.config.observation_features:
+            for dataset in group.datasets:
+                getattr(dataset, "dreambooth_dataset_delegate", dataset).record_opportunity = True
         if self.averaging is not None and self.averaging.bank is not None:
             for dataset in getattr(group, "datasets", []):
                 getattr(dataset, "dreambooth_dataset_delegate", dataset).record_promote_labels = True
 
     def open_run(self, args, accelerator, session_id, started_at):
+        if "opportunity_log" in self.config.observation_features and (
+            accelerator.num_processes != 1 or accelerator.state.deepspeed_plugin is not None
+        ):
+            raise ValueError("--opportunity_log requires one process without DeepSpeed")
         if self.config.changes_training and accelerator.state.deepspeed_plugin is not None:
             raise ValueError("DeepSpeed from the Accelerate configuration is unsupported with custom SDXL training")
         self.run = reserve_run(args, accelerator, session_id, started_at)
@@ -65,6 +73,8 @@ class SdxlLoraTraining:
         return create_run_controller(save_args, is_main_process, self.config)
 
     def optimizer_created(self, optimizer, descriptions):
+        if "adam_update_bound" in self.config.training_features or "adam_update_bound_log" in self.config.observation_features:
+            self.bound_optimizer = optimizer
         if self.output is not None:
             self.created_groups = optimizer_groups(optimizer, descriptions)
 
@@ -77,8 +87,23 @@ class SdxlLoraTraining:
 
     def prepare_loop(self, *, args, trainer, accelerator, network, optimizer, descriptions, dataset, epochs,
                      unet, text_encoders, noise_scheduler, weight_dtype, text_encoding_strategy, tokenize_strategy):
+        per_step = self.bound_optimizer is not None or "opportunity_log" in self.config.observation_features
+        if per_step and accelerator.gradient_accumulation_steps != 1:
+            raise ValueError("Adam update bounds and per-image observations require gradient accumulation 1")
         if "guardian" in self.config.training_features:
             self.guardian = GradNormGuardian(self.config.values["grad_norm_mode"], network.parameters())
+        if self.bound_optimizer is not None:
+            from library.adam_update_bound import AdamUpdateBound
+            from library.adamw8bit_fast import AdamW8bitFast
+
+            if type(self.bound_optimizer) is not AdamW8bitFast or accelerator.num_processes != 1:
+                raise ValueError("Adam update bound requires a single AdamW8bitFast training process")
+            self.update_bound = AdamUpdateBound.from_network(
+                accelerator.unwrap_model(network), self.bound_optimizer,
+                apply="adam_update_bound" in self.config.training_features,
+                log="adam_update_bound_log" in self.config.observation_features,
+            )
+            self.bound_optimizer.adam_update_bound = self.update_bound
         if self.output is not None:
             self.output.configure(args=args, config=self.config, dq=self.dq, network=accelerator.unwrap_model(network),
                                   optimizer=optimizer, descriptions=descriptions, dataset=dataset, metadata=trainer._metadata,
@@ -99,6 +124,9 @@ class SdxlLoraTraining:
             self.started_at = None
 
     def validate_batch(self, batch):
+        if self.output is not None and self.output.opportunity is not None:
+            self.output.opportunity.begin(batch)
+            self.group_timesteps = None
         if self.output is not None and self.output.group is not None:
             self.output.group.validate_batch(batch)
 
@@ -107,7 +135,7 @@ class SdxlLoraTraining:
             self.dq.begin_attempt(completed_steps)
 
     def observe_target(self, batch, target, timesteps, huber_c, weighting):
-        if "group_loss_log" in self.config.observation_features:
+        if self.config.observation_features.intersection({"group_loss_log", "opportunity_log"}):
             self.group_timesteps = timesteps.detach()
         if self.capture is not None:
             self.bank.add(BankItem.capture(batch, self.capture.noisy_latents, target, timesteps,
@@ -120,10 +148,17 @@ class SdxlLoraTraining:
             loss_value = loss.detach().item()
             if observation is not None:
                 self.output.gradient(epoch, batch_index, observation, loss_value, accelerator.scaler)
+        if self.output is not None and self.output.opportunity is not None:
+            self.output.opportunity.before_step(self.group_timesteps, batch_index)
         # この判定を受けた共通ループが、今回のoptimizer更新と学習率スケジューラを進めるか決める。
         return observation is not None and observation.skipped, loss_value
 
     def after_sync_step(self, batch, loss_value, epoch, step, scheduler, skipped):
+        if self.update_bound is not None and self.update_bound.log and self.output is not None:
+            self.output.writer.append("adam_bound", self.update_bound.take_rows(epoch, step))
+        if self.output is not None and self.output.opportunity is not None:
+            row = self.output.opportunity.finish(epoch, step, skipped)
+            self.output.writer.append("opportunity", [row])
         if self.output is not None and self.output.group is not None:
             self.output.group_step(batch, self.group_timesteps, loss_value, epoch, step, skipped)
         if self.dq is not None:
@@ -169,6 +204,8 @@ class SdxlLoraTraining:
         record_weight(self.run, path, replace(moment, role="final_raw", phase="before_epoch_decision"))
 
     def finish(self, status):
+        if self.update_bound is not None and status == "completed":
+            self.update_bound.finish()
         return self.output is not None and self.output.finish(status)
 
     def report_after_completion(self):

@@ -159,6 +159,8 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
             metadata["ss_fp16_safe_norms_mode"] = config.values["fp16_safe_norms_mode"]
             if config.values.get("noise_before_text_encoder"):
                 metadata["ss_noise_before_text_encoder"] = "True"
+            if config.values.get("adam_update_bound") == "te":
+                metadata["ss_adam_update_bound"] = "te"
 
     def get_tokenize_strategy(self, args):
         return strategy_sdxl.SdxlTokenizeStrategy(args.max_token_length, args.tokenizer_cache_dir)
