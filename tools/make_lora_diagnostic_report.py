@@ -3373,17 +3373,19 @@ def setup_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv=None, *, exclusive=False) -> None:
+def main(argv=None, *, exclusive=False, run_paths=None) -> None:
     parser = setup_parser()
     args = parser.parse_args(argv)
 
-    paths = resolve_paths(args)
-    grad_log_path = paths["grad_log"]
-    dq_log_path = paths["dq_log"]
-    dq_auto_log_path = paths["dq_auto_log"]
-    rank_log_path = paths["rank_log"]
-    group_loss_step_log_path = paths["group_loss_step_log"]
-    group_loss_epoch_log_path = paths["group_loss_epoch_log"]
+    automatic = run_paths is not None
+    exclusive = exclusive or automatic
+    paths = run_paths if automatic else resolve_paths(args)
+    grad_log_path = paths.get("grad_log")
+    dq_log_path = paths.get("dq_log")
+    dq_auto_log_path = paths.get("dq_auto_log")
+    rank_log_path = paths.get("rank_log")
+    group_loss_step_log_path = paths.get("group_loss_step_log")
+    group_loss_epoch_log_path = paths.get("group_loss_epoch_log")
     model_path = paths["model"]
 
     if grad_log_path and not os.path.exists(grad_log_path):
@@ -3399,13 +3401,19 @@ def main(argv=None, *, exclusive=False) -> None:
     if group_loss_epoch_log_path and not os.path.exists(group_loss_epoch_log_path):
         group_loss_epoch_log_path = None
 
-    adam = read_adam_data(args.input_dir, args.base_name)
-    if not adam and not any([grad_log_path, dq_log_path, dq_auto_log_path, rank_log_path, group_loss_step_log_path, group_loss_epoch_log_path]):
+    adam = read_adam_data(args.input_dir, args.base_name, run_paths=run_paths)
+    has_metrics = any((grad_log_path, dq_log_path, dq_auto_log_path, rank_log_path, group_loss_step_log_path,
+                       group_loss_epoch_log_path, adam.get("adam_bound"), adam.get("adam_adjustment")))
+    if not automatic and not has_metrics and "opportunity_summary" not in adam:
         raise FileNotFoundError(
-            f"入力ログが見つかりません: {args.input_dir} (gradient_logs+/dq_delta_logs+/dq_delta_auto+/rank_logs+/group_loss_logs+/group_loss_epoch+)"
+            f"入力ログが見つかりません: {args.input_dir} (gradient_logs+/dq_delta_logs+/dq_delta_auto+/rank_logs+/"
+            "group_loss_logs+/group_loss_epoch+/adam_bound+/adam_adjustment+/opportunity+)"
         )
 
-    training_settings = load_training_settings(args.input_dir, args.base_name, model_path, args.training_settings)
+    training_settings = load_training_settings(
+        args.input_dir, args.base_name, model_path,
+        paths.get("training_settings") if automatic else args.training_settings, discover_records=not automatic,
+    )
     grad_data = parse_grad_log(grad_log_path, args.loss_ma_window) if grad_log_path else None
     dq_data = parse_dq_logs(dq_log_path, dq_auto_log_path, grad_data, training_settings) if (dq_log_path or dq_auto_log_path) else None
     rank_module_param_counts = None
@@ -3462,6 +3470,10 @@ def main(argv=None, *, exclusive=False) -> None:
         "diagnostics": diagnostics,
         "charts": charts,
     }
+    if not has_metrics:
+        # A checkpoint alone cannot establish that the training trajectory was healthy.
+        diagnostics.update(score=None, overall_status="学習推移は未計測", overall_class="info")
+        report["log_notice"] = "推移を表示できる学習ログがありません。取得できた設定と重みの解析結果を表示します。"
 
     output_dir = args.output_dir if args.output_dir else os.path.join(args.input_dir, "diagnostic_report")
     os.makedirs(output_dir, exist_ok=True)

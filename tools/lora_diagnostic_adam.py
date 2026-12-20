@@ -31,10 +31,15 @@ def _cell(key, value):
     return safe_float(value)
 
 
-def read_adam_data(root, name):
-    """Legacy logs are separate files. Never join different output names."""
+def read_adam_data(root, name, *, run_paths=None):
+    """Only manual rebuilds discover logs by output name in the shared directory."""
     def rows(kind, keys=None):
-        path = Path(root) / f"{kind}+{name}.csv"
+        if run_paths is None:
+            path = Path(root) / f"{kind}+{name}.csv"
+        elif run_paths.get(kind) is not None:
+            path = Path(run_paths[kind])
+        else:
+            return None
         if not path.is_file():
             return None
         with path.open(encoding="utf-8-sig", newline="") as stream:
@@ -46,8 +51,11 @@ def read_adam_data(root, name):
     if bounds is not None:
         data["adam_bound"] = dict(status="complete", path=f"adam_bound+{name}.csv", **analyze_adam_bound(bounds))
     events = rows("adam_adjustment")
+    images = rows("opportunity", {"epoch", "attempt_step", "optimizer_calls_after", "outcome", "timestep"})
+    if images is not None:
+        outcomes = Counter(row.get("outcome") for row in images)
+        data["opportunity_summary"] = {key: outcomes[key] for key in ("optimizer_step", "guardian_skip", "amp_skip")}
     if events is not None:
-        images = rows("opportunity", {"epoch", "attempt_step", "optimizer_calls_after", "outcome", "timestep"})
         data["adam_adjustment"] = dict(status="complete", path=f"adam_adjustment+{name}.csv",
                                        **analyze_adam_adjustment(events, images or [], bounds or []))
     return data

@@ -46,7 +46,8 @@ def add_arguments(parser):
                            help=f"{encoder.upper()} gradient share cap after 16 updates (fraction strictly between 0 and 1)")
     group.add_argument("--adam_update_bound_log", action=argparse.BooleanOptionalAction, default=argparse.SUPPRESS,
                        help="Record pre-cap TE updates, variance support and gradient shares")
-    group.add_argument("--report_after_training", action="store_true", help="Create the diagnostic report after saving")
+    group.add_argument("--report_after_training", action="store_true",
+                       help="Report the saved weights, settings and available logs from this run only")
 
 
 def _resolve(args):
@@ -290,6 +291,14 @@ class StepControls:
         self.flush()
         if self.bound is not None:
             self.bound.finish()
+
+    def report_paths(self):
+        """Only tables opened by this run belong in its automatic report."""
+        return {name: table.path for name, table in (
+            ("opportunity", self.opportunity),
+            ("adam_bound", self.bound_log),
+            ("adam_adjustment", self.adjustment_log),
+        ) if table is not None}
 
     def flush(self):
         for table in (self.bound_log, self.adjustment_log, self.opportunity):

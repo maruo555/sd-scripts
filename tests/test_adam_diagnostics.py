@@ -183,3 +183,75 @@ def test_report_with_both_streams_and_no_opportunity_log(tmp_path):
     for section in ("adam_bound", "adam_support", "adam_share"):
         assert html.count(f"id='charts-{section}'") == 1
         assert f"id='section-{section}'" not in html
+
+
+def test_automatic_report_does_not_join_an_old_opportunity_log(tmp_path):
+    # Two calls with the same output name, with different logging options.
+    old = tmp_path / "opportunity+sample.csv"
+    old.write_text("epoch,attempt_step,optimizer_calls_after,outcome,timestep\n"
+                   "1,17,17,optimizer_step,900\n1,18,17,guardian_skip,50\n", encoding="utf-8")
+    table = _Table(tmp_path / "adam_adjustment+sample.csv", ADJUSTMENT_COLUMNS)
+    for step in (17, 18):
+        table.append(sample(step, .65))
+    table.flush()
+    argv = ["--base_name", "sample", "--input_dir", str(tmp_path), "--skip_lora_analysis"]
+    paths = dict(model=str(tmp_path / "sample.safetensors"), adam_adjustment=table.path)
+    main(argv, run_paths=paths)
+    output = tmp_path / "diagnostic_report" / "sample_diagnostic.json"
+    data = json.loads(output.read_text(encoding="utf-8"))["adam_adjustment"]
+    assert not data["skips"]
+    assert "timestep" not in data["groups"][0]["epochs"][0]["samples"]
+    with pytest.raises(FileExistsError):
+        main(argv, run_paths=paths)
+    # A manual rebuild can still discover the named files.
+    main(argv)
+    manual = json.loads(output.read_text(encoding="utf-8"))["adam_adjustment"]
+    assert manual["groups"][0]["epochs"][0]["samples"]["timestep"] == [900, None]
+    # If both are from the current run, the automatic join must match the manual one.
+    current = tmp_path / "current"
+    main([*argv, "--output_dir", str(current)], run_paths={**paths, "opportunity": old})
+    joined = json.loads((current / output.name).read_text(encoding="utf-8"))
+    assert joined["adam_adjustment"] == manual
+
+
+@pytest.mark.parametrize("with_opportunity", [False, True])
+def test_automatic_report_without_metric_logs(tmp_path, monkeypatch, with_opportunity):
+    from tools import make_lora_diagnostic_report as report
+
+    # Unused logs and settings from other runs must never be opened.
+    for name in ("adam_adjustment+sample.csv", "adam_bound+sample.csv", "gradient_logs+sample.txt",
+                 "rank_logs+sample.txt", "dq_delta_logs+sample.txt", "group_loss_epoch+sample.csv"):
+        (tmp_path / name).write_bytes(b"\xff")
+    stale = tmp_path / "run_records" / "previous"
+    stale.mkdir(parents=True)
+    (stale / "manifest.json").write_text("invalid", encoding="utf-8")
+    model = tmp_path / "sample.safetensors"
+    model.touch()
+    paths = {"model": str(model)}
+    monkeypatch.setattr(report, "analyze_lora_checkpoint", lambda path, bins: {"model": path})
+    if with_opportunity:
+        path = tmp_path / "opportunity+sample.csv"
+        path.write_text("epoch,attempt_step,optimizer_calls_after,outcome,timestep\n"
+                        "1,1,1,optimizer_step,42\n1,2,1,amp_skip,70\n", encoding="utf-8")
+        paths["opportunity"] = path
+    main(["--base_name", "sample", "--input_dir", str(tmp_path)], run_paths=paths)
+    root = tmp_path / "diagnostic_report"
+    data = json.loads((root / "sample_diagnostic.json").read_text(encoding="utf-8"))
+    html = (root / "sample_diagnostic.html").read_text(encoding="utf-8")
+    assert data["lora"]["model"] == str(model)
+    assert data["training_settings"]["status"] == "unavailable"
+    assert "adam_adjustment" not in data and "adam_bound" not in data
+    assert not data["grad"] and not data["dq"] and not data["rank"] and not data["group_loss"]
+    assert "推移を表示できる学習ログがありません" in html
+    assert data["diagnostics"]["score"] is None
+    assert "学習推移は未計測" in html
+    if with_opportunity:
+        assert data["opportunity_summary"] == {"optimizer_step": 1, "guardian_skip": 0, "amp_skip": 1}
+        assert "画像別ログの集計" in html
+    else:
+        assert "opportunity_summary" not in data
+
+
+def test_manual_report_still_rejects_an_empty_directory(tmp_path):
+    with pytest.raises(FileNotFoundError, match="入力ログ"):
+        main(["--base_name", "sample", "--input_dir", str(tmp_path)])

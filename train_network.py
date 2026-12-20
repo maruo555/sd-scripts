@@ -4827,7 +4827,23 @@ class NetworkTrainer:
                 try:
                     from tools.make_lora_diagnostic_report import main as make_diagnostic_report
 
-                    make_diagnostic_report(["--base_name", report_name, "--input_dir", args.output_dir], exclusive=True)
+                    # A previous run may have used this name with different logging options.
+                    # A configured output can also remain unwritten (e.g. no DQ samples).
+                    run_paths = {
+                        "model": os.path.join(args.output_dir, ckpt_name),
+                        "training_settings": settings_record[0] / "manifest.json" if settings_record else None,
+                        "grad_log": grad_norm_guardian.log_file_path if grad_norm_guardian else None,
+                        "dq_log": dq_log_path if dq_log_header_written else None,
+                        "dq_auto_log": dq_auto_log_path if dq_auto_log_header_written else None,
+                        "rank_log": rank_log_path if rank_log_header_written else None,
+                        "group_loss_step_log": group_loss_step_log_path if group_loss_step_header_written else None,
+                        "group_loss_epoch_log": group_loss_epoch_log_path if group_loss_epoch_header_written else None,
+                    }
+                    if step_controls is not None:
+                        run_paths.update(step_controls.report_paths())
+                    make_diagnostic_report(
+                        ["--base_name", report_name, "--input_dir", args.output_dir], run_paths=run_paths
+                    )
                 except Exception:
                     logger.exception("Weights were saved, but diagnostic report generation failed.")
 

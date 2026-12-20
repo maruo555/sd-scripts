@@ -138,6 +138,9 @@ def test_legacy_encoder_lists_and_wrapped_optimizer_with_kv_preset(tmp_path):
     assert worker.groups == dict(te1=[0], te2=[1], unet=[2, 3])
     assert not raw.state
     worker.close()
+    assert worker.report_paths() == {
+        key: tmp_path / f"{key}+run.csv" for key in ("adam_adjustment", "adam_bound", "opportunity")
+    }
     assert {p.name for p in tmp_path.iterdir()} == {f"{n}+run.csv" for n in ("adam_adjustment", "adam_bound", "opportunity")}
 
 
@@ -172,6 +175,7 @@ def test_nested_subset_identity_actual_calls_and_rates(tmp_path):
         opt.param_groups[1]["lr"] = (i + 1) / 100
         c.finish(1, i + 1, guard, amp)
     c.flush()
+    assert c.report_paths() == {"opportunity": tmp_path / "opportunity+test.csv"}
     with (tmp_path / "opportunity+test.csv").open(encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f))
     assert [r["outcome"] for r in rows] == ["optimizer_step", "guardian_skip", "amp_skip", "optimizer_step"]

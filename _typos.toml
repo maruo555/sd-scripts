@@ -1,6 +1,10 @@
 # Files for typos
 # Instruction:  https://github.com/marketplace/actions/typos-action#getting-started
 
+[default]
+# LoRA matrix product in the research ledger specification.
+extend-ignore-re = ['ΔW=\(α/r\)BA']
+
 [default.extend-identifiers]
 ddPn08="ddPn08"
 

@@ -84,9 +84,11 @@ python tools\make_lora_diagnostic_report.py --base_name loraname --input_dir ..\
 ```
 
 ## ファイルが無い場合の動作
-`gradient_logs` / `dq_delta_logs` / `rank_logs` / `group_loss_*` / `dq_delta_auto` のうち、1種類以上のログがあればレポートを生成します。
+学習時の `--report_after_training` では今回出力したファイルだけを読みます。ログがない場合も設定と重みの解析結果を表示し、学習推移は未計測と明記します。画像別ログだけでも更新処理の呼び出しと見送りの回数を確認できます。
 
-- どのログも無い場合  
+手動で実行する場合は、同じ学習のファイルをそろえてください。`gradient_logs` / `dq_delta_logs` / `rank_logs` / `group_loss_*` / `dq_delta_auto` / `adam_bound` / `adam_adjustment` / `opportunity` のうち、1種類以上のログがあればレポートを生成します。
+
+- 手動実行でどのログも無い場合
   `FileNotFoundError: 入力ログが見つかりません: ...`
 
 `dq_delta_auto` は任意です。無い場合は自動でスキップして続行します。  

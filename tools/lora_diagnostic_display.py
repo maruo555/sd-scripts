@@ -321,6 +321,14 @@ def render_body(report, notes, heatmaps=""):
     dec = lambda value: f"{value:.4f}"
     score = diagnostics.get("score")
     body = f"<h1>LoRA Diagnostic Report</h1><p class='sub'>{text(report.get('base_name', '—'))} / {text(report.get('generated_at', '—'))}</p>"
+    if report.get("log_notice"):
+        body += f"<p class='panel' role='status'>{text(report['log_notice'])}</p>"
+    if "opportunity_summary" in report:
+        counts = report["opportunity_summary"]
+        body += "<section class='panel'><h2>画像別ログの集計</h2>"
+        body += table(["更新処理を呼び出した回数", "Guardianの見送り", "AMPの見送り"],
+                      [[text(counts[key]) for key in ("optimizer_step", "guardian_skip", "amp_skip")]], (0, 1, 2))
+        body += "</section>"
     overall = f"<div class='overall'>総合診断：<span class='score {text(diagnostics.get('overall_class', 'info'))}'>"
     overall += text(diagnostics.get("overall_status", "情報不足"))
     overall += f"（{text(score)}点）" if score is not None else ""
