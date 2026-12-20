@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import ExitStack
 from typing import Callable, Optional
 
 import torch
@@ -38,6 +39,45 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
     _optimizer_display_name = "AdamW8bitFast"
     _stock_optimizer_display_name = "AdamW8bit"
     adam_update_bound = None
+    _fp32_state_ids = None
+
+    def get_config(self, gindex, pindex, group):
+        config = super().get_config(gindex, pindex, group)
+        if self._fp32_state_ids and id(group["params"][pindex]) in self._fp32_state_ids:
+            # Use a local override, never GlobalOptimManager's process-wide registry.
+            return dict(config, optim_bits=32)
+        return config
+
+    def use_fp32_state(self, params):
+        """Select individual parameters before bitsandbytes allocates their optimizer state."""
+        selected = frozenset(id(p) for p in params)
+        if not selected or self._fp32_state_ids is not None:
+            raise ValueError("Configure FP32 Adam states once with a non-empty selection")
+        owned = {id(p) for g in self.param_groups for p in g["params"]}
+        if not selected <= owned or any(self.state.get(p) for g in self.param_groups for p in g["params"] if id(p) in selected):
+            raise ValueError("FP32 state selection requires optimizer parameters with no existing state")
+        self._fp32_state_ids = selected
+
+    def init_state(self, group, p, gindex, pindex):
+        super().init_state(group, p, gindex, pindex)
+        if self._fp32_state_ids and id(p) in self._fp32_state_ids:
+            if any(self.state[p][k].dtype != torch.float32 for k in ("state1", "state2")):
+                raise RuntimeError("AdamW8bitFast did not initialize both selected moments in FP32")
+
+    @property
+    def decay_after_update(self) -> bool:
+        """Whether CUDA weight decay also scales the adaptive displacement."""
+        # bitsandbytes #2040 moved decay before the update in 0.51.0.
+        # Only the optional bound needs this distinction. The stock and fast
+        # optimizers both delegate the actual update to the installed kernel.
+        from packaging.version import InvalidVersion, Version
+
+        try:
+            return Version(BITSANDBYTES_VERSION) < Version("0.51.0")
+        except (InvalidVersion, TypeError) as exc:
+            raise ValueError(
+                f"Adam update bound cannot determine the CUDA decay order for bitsandbytes {BITSANDBYTES_VERSION!r}"
+            ) from exc
 
     def _log_fast_path_once(self, device: torch.device) -> None:
         if getattr(self, "_adamw8bit_fast_path_logged", False):
@@ -141,6 +181,17 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
 
         bound = self.adam_update_bound
         batches = bound.before(self) if bound is not None else None
+        gates = getattr(bound, "share_limits", None)
+        if not gates:
+            return self._fast_updates(device, bound, batches)
+        # Decide independently for each encoder. Restore both gradients even
+        # if the second decision or the optimizer raises.
+        with ExitStack() as stack:
+            for gate in gates.values():
+                stack.enter_context(gate.adjust(self, bound))
+            return self._fast_updates(device, bound, batches)
+
+    def _fast_updates(self, device, bound, batches):
         updated = False
         for group_index, group in enumerate(self.param_groups):
             for param_index, param in enumerate(group["params"]):

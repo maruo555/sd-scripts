@@ -161,6 +161,16 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
                 metadata["ss_noise_before_text_encoder"] = "True"
             if config.values.get("adam_update_bound") == "te":
                 metadata["ss_adam_update_bound"] = "te"
+            if config.values.get("adam_unet_state_fp32") == "kv_up":
+                metadata["ss_adam_unet_state_fp32"] = "kv_up"
+            if config.values.get("adam_te_preset") == "standard":
+                metadata["ss_adam_te_preset"] = "standard"
+            support = config.values.get("adam_variance_support", "off")
+            if support != "off":
+                metadata["ss_adam_variance_support"] = support
+            for key in ("adam_te1_share_limit", "adam_te2_share_limit"):
+                if config.values.get(key) is not None:
+                    metadata[f"ss_{key}"] = str(config.values[key])
 
     def get_tokenize_strategy(self, args):
         return strategy_sdxl.SdxlTokenizeStrategy(args.max_token_length, args.tokenizer_cache_dir)

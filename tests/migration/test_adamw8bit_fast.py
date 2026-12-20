@@ -108,6 +108,8 @@ def test_fast_step_matches_stock_parameters_and_all_states(dtype):
     }
     stock = bnb.optim.AdamW8bit(stock_groups, **kwargs)
     fast = AdamW8bitFast(fast_groups, **kwargs)
+    assert fast.adam_update_bound is None
+    assert fast._fp32_state_ids is None
 
     for step in range(7):
         for index, (stock_param, fast_param) in enumerate(zip(stock_params, fast_params)):
@@ -125,7 +127,11 @@ def test_fast_step_matches_stock_parameters_and_all_states(dtype):
             fast_param.grad = grad.clone()
 
         stock.step()
+        cpu_rng = torch.get_rng_state()
+        cuda_rng = torch.cuda.get_rng_state()
         fast.step()
+        assert torch.equal(cpu_rng, torch.get_rng_state())
+        assert torch.equal(cuda_rng, torch.cuda.get_rng_state())
 
     for stock_param, fast_param in zip(stock_params, fast_params):
         assert torch.equal(stock_param, fast_param)
@@ -380,14 +386,37 @@ def test_id_only_override_and_failed_update_do_not_repeat(monkeypatch, isolated_
     assert calls == [1] and optimizer.state[p]["step"] == 1
 
 
+@pytest.mark.parametrize("version,late", [
+    ("0.48.2", True), ("0.50.2", True), ("0.50.2.post1", True),
+    ("0.51.0", False), ("0.51.0+cu130", False), ("0.51.1", False),
+])
+def test_cuda_decay_order_for_bound(monkeypatch, version, late):
+    monkeypatch.setattr("library.adamw8bit_fast.BITSANDBYTES_VERSION", version)
+    opt = AdamW8bitFast([torch.nn.Parameter(torch.ones(2))])
+    assert opt.decay_after_update is late
+
+
+def test_unknown_version_does_not_guess_the_order_or_block_plain_optimizer(monkeypatch):
+    monkeypatch.setattr("library.adamw8bit_fast.BITSANDBYTES_VERSION", "unknown")
+    opt = AdamW8bitFast([torch.nn.Parameter(torch.ones(2))])
+    opt.step()
+    with pytest.raises(ValueError, match="decay order"):
+        _ = opt.decay_after_update
+
+
 @pytest.mark.parametrize("option", ["block_wise", "percentile_clipping"])
-def test_removed_stock_controls_are_rejected(option):
-    # bitsandbytes 0.50 removed non-blockwise update and percentile clipping.
-    # Forwarding unknown arguments keeps errors visible instead of silently changing the requested algorithm.
+def test_stock_controls_match_installed_version(option):
+    import inspect
+
+    # bitsandbytes 0.50 removed these options. Match stock on either side.
     p = torch.nn.Parameter(torch.ones(2))
+    value = False if option == "block_wise" else 50
     for cls in (bnb.optim.AdamW8bit, AdamW8bitFast):
-        with pytest.raises(TypeError,match=option):
-            cls([p], **{option:False if option=="block_wise" else 50})
+        if option in inspect.signature(bnb.optim.AdamW8bit).parameters:
+            assert getattr(cls([p], **{option: value}).args, option) == value
+        else:
+            with pytest.raises(TypeError, match=option):
+                cls([p], **{option: value})
 
 @pytest.mark.parametrize("extra,expected",[
     ([],torch.optim.AdamW),

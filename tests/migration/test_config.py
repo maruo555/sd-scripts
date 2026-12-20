@@ -27,10 +27,124 @@ def test_opportunity_is_opt_in_and_observation_only(parser):
         settings(parser, "--opportunity_log", "--gradient_accumulation_steps", "2")
 
 
+def test_standard_preset_and_local_precision_are_independent(parser, tmp_path):
+    fast = ["--optimizer_type", "AdamW8bitFast"]
+    preset = ["--adam_te_preset", "standard"]
+    kv = ["--adam_unet_state_fp32", "kv_up"]
+    explicit = settings(parser, *fast, "--adam_update_bound", "te", "--adam_variance_support", "te",
+                        "--adam_te1_share_limit", "0.98", "--adam_te2_share_limit", "0.93",
+                        "--adam_update_bound_log", "--opportunity_log")
+    current = settings(parser, *fast, *preset)
+    assert current.values == dict(explicit.values, adam_te_preset="standard")
+    assert current.observation_features == {"adam_update_bound_log", "opportunity_log"}
+    assert current.training_features == explicit.training_features
+    path = config_file(tmp_path, {"training": {"adam_te_preset": "standard", "adam_te1_share_limit": .95}})
+    custom = settings(parser, *fast, "--adam_te2_share_limit", ".99", "--config_file", path,
+                      "--no-opportunity_log", "--no-adam_update_bound_log", "--adam_variance_support", "te1")
+    assert not custom.observation_features
+    assert custom.values["adam_te1_share_limit"] == .95 and custom.values["adam_te2_share_limit"] == .99
+    assert custom.values["adam_variance_support"] == "te1"
+    mixed = settings(parser, *fast, *kv, *preset)
+    config.require_wired_features(mixed)
+    assert mixed.training_features == current.training_features | {"adam_unet_state_fp32"}
+    assert settings(parser, *fast, *kv).observation_features == set()
+    assert settings(parser, *fast).training_features == settings(parser, *fast, "--adam_unet_state_fp32", "off").training_features
+    with pytest.raises(ValueError, match="AdamW8bitFast"):
+        settings(parser, "--optimizer_type", "AdamWBnb", *kv)
+    with pytest.raises(ValueError, match="U-Net"):
+        settings(parser, *fast, *kv, "--network_train_text_encoder_only")
+    with pytest.raises(ValueError, match="resume"):
+        settings(parser, *fast, *kv, "--resume", "checkpoint")
+    trainer = SdxlNetworkTrainer()
+    trainer.maruo_config = mixed
+    metadata = {}
+    trainer.update_metadata(metadata, None)
+    assert metadata["ss_adam_unet_state_fp32"] == "kv_up" and metadata["ss_adam_te_preset"] == "standard"
+    assert metadata["ss_adam_update_bound"] == "te" and metadata["ss_adam_te2_share_limit"] == "0.93"
+
+
+def test_variance_support_is_opt_in_and_requires_the_te_bound(parser):
+    common = ["--optimizer_type", "AdamW8bitFast", "--adam_update_bound", "te"]
+    option = ["--adam_variance_support", "te1"]
+    base = settings(parser, *common)
+    assert base.values["adam_variance_support"] == "off"
+    assert base.training_features == settings(parser, *common, "--adam_variance_support", "off").training_features
+    cfg = settings(parser, *common, *option)
+    config.require_wired_features(cfg)
+    assert cfg.training_features == base.training_features | {"adam_variance_support"}
+    assert not cfg.observation_features
+    for resolved, expected in ((base, None), (cfg, "te1")):
+        trainer = SdxlNetworkTrainer()
+        trainer.maruo_config = resolved
+        metadata = {}
+        trainer.update_metadata(metadata, None)
+        assert metadata.get("ss_adam_variance_support") == expected
+    with pytest.raises(ValueError, match="requires --adam_update_bound te"):
+        settings(parser, *option, "--adam_update_bound_log")
+    with pytest.raises(ValueError, match="AdamW8bitFast"):
+        settings(parser, "--optimizer_type", "AdamW8bit", "--adam_update_bound", "te", *option)
+    with pytest.raises(ValueError, match="resume"):
+        settings(parser, *common, *option, "--resume", "checkpoint")
+
+
 def config_file(tmp_path, contents):
     path = tmp_path / "training.toml"
     path.write_text(toml.dumps(contents), encoding="utf-8")
     return str(path)
+
+
+def test_te1_share_limit_cli_and_toml(parser, tmp_path):
+    common = ["--optimizer_type", "AdamW8bitFast", "--adam_update_bound", "te"]
+    option = "--adam_te1_share_limit"
+    base = settings(parser, *common)
+    assert base.values["adam_te1_share_limit"] is None
+    with pytest.raises(ValueError, match="requires --adam_update_bound"):
+        settings(parser, option, "0.99")
+    for invalid in ("-0.1", "0", "1", "1.2", "nan", "inf"):
+        with pytest.raises(ValueError, match="adam_te1_share_limit"):
+            settings(parser, *common, option, invalid)
+    cfg = settings(parser, *common, option, "0.99")
+    config.require_wired_features(cfg)
+    assert cfg.training_features == base.training_features | {"adam_te1_share_limit"}
+    path = config_file(tmp_path, {"training": {"adam_te1_share_limit": 0.99}})
+    assert settings(parser, *common, "--config_file", path).values == cfg.values
+    trainer = SdxlNetworkTrainer()
+    trainer.maruo_config = cfg
+    metadata = {}
+    trainer.update_metadata(metadata, None)
+    assert metadata["ss_adam_te1_share_limit"] == "0.99"
+
+
+@pytest.mark.parametrize("scope", ["te", "te1", "te2"])
+def test_encoder_support_and_independent_share_settings(parser, tmp_path, scope):
+    flags = ["--optimizer_type", "AdamW8bitFast", "--adam_update_bound", "te"]
+    values = {"adam_variance_support": scope, "adam_te1_share_limit": .95, "adam_te2_share_limit": .90}
+    cfg = settings(parser, *flags, "--config_file", config_file(tmp_path, {"training": values}))
+    cmd = [item for key, value in values.items() for item in ("--" + key, str(value))]
+    assert settings(parser, *flags, *cmd).values == cfg.values
+    config.require_wired_features(cfg)
+    assert set(values) <= cfg.training_features
+    trainer = SdxlNetworkTrainer()
+    trainer.maruo_config = cfg
+    metadata = {}
+    trainer.update_metadata(metadata, None)
+    for key, value in values.items():
+        assert metadata["ss_" + key] == str(value)
+
+
+def test_te2_share_default_off_and_validation(parser):
+    flags = ["--optimizer_type", "AdamW8bitFast", "--adam_update_bound", "te"]
+    cli = "--adam_te2_share_limit"
+    assert settings(parser, *flags).values["adam_te2_share_limit"] is None
+    for value in ("-1", "0", "1", "nan", "inf"):
+        with pytest.raises(ValueError, match="adam_te2_share_limit"):
+            settings(parser, *flags, cli, value)
+    for option in ([cli, ".95"], ["--adam_variance_support", "te2"], ["--adam_variance_support", "te"]):
+        with pytest.raises(ValueError, match="requires --adam_update_bound"):
+            settings(parser, *option)
+    cfg = settings(parser, *flags, cli, ".93")
+    assert cfg.training_features - settings(parser, *flags).training_features == {"adam_te2_share_limit"}
+    assert cfg.values["adam_te1_share_limit"] is None
 
 
 def test_output_root_preserved_without_creating_run(parser, tmp_path):

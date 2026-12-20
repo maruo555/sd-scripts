@@ -19,6 +19,15 @@ class Option:
     negatable: bool = False
 
 
+ADAM_TE_STANDARD = {
+    "adam_update_bound": "te",
+    "adam_variance_support": "te",
+    "adam_te1_share_limit": 0.98,
+    "adam_te2_share_limit": 0.93,
+    "adam_update_bound_log": True,
+    "opportunity_log": True,
+}
+
 SCOPES = ("unet", "te", "both")
 AUTO_PRESETS = ("default", "clip_rate_high", "clip_rate_high_narrow", "clip_rate_mid", "clip_rate_low", "clip_rate_low_auto")
 OPTIONS = {
@@ -31,8 +40,31 @@ OPTIONS = {
         "from the first batch (requires DQ, default off)",
     ),
     "downscale_freq_shift": Option(bool, False, "Use SDXL diffusion timestep frequency shift 1"),
-    "adam_update_bound": Option(str, "off", "Limit excessive 8-bit Adam updates in SDXL text-encoder LoRA", ("off", "te")),
-    "adam_update_bound_log": Option(bool, False, "Record TE update limits, also in observe-only mode when the limit is off"),
+    "adam_te_preset": Option(
+        str, "off", "TE update protection, share limits and both training logs. Explicit options take precedence.",
+        ("off", "standard"),
+    ),
+    "adam_unet_state_fp32": Option(
+        str, "off", "Keep FP32 AdamW8bitFast moments for U-Net cross-attention K/V LoRA up weights",
+        ("off", "kv_up"),
+    ),
+    "adam_update_bound": Option(
+        str, "off", "Bound AdamW8bitFast updates in SDXL text-encoder LoRA (te selects both encoders)", ("off", "te"),
+    ),
+    "adam_variance_support": Option(
+        str, "off", "Continue protection with an FP32 second moment (te = both, requires --adam_update_bound te)",
+        ("off", "te1", "te2", "te"),
+    ),
+    "adam_te1_share_limit": Option(
+        float, None, "TE1 gradient share cap after 16 updates (fraction in (0, 1), requires --adam_update_bound te)",
+    ),
+    "adam_te2_share_limit": Option(
+        float, None, "TE2 gradient share cap after 16 updates (fraction in (0, 1), requires --adam_update_bound te)",
+    ),
+    "adam_update_bound_log": Option(
+        bool, False, "Log TE bounds, variance support and gradient shares for diagnostics without enabling corrections",
+        negatable=True,
+    ),
     "fp16_safe_norms_mode": Option(str, "off", "SDXL UNet normalization policy", ("off", "strict")),
     "grad_norm_mode": Option(str, None, "Guardian gradient update policy", ("stable", "stable_no_threshoff", "gamble")),
     "avg_cp": Option(bool, False, "Enable epoch checkpoint averaging"),
@@ -48,7 +80,7 @@ OPTIONS = {
     "rank_log": Option(bool, False, "Record LoRA rank statistics"),
     "rank_log_mode": Option(str, "per_module", "Rank observation granularity", ("per_module",)),
     "group_loss_log": Option(bool, False, "Record training sample and group losses"),
-    "opportunity_log": Option(bool, False, "Log each training image, timestep and optimizer outcome (single process, batch and accumulation 1)"),
+    "opportunity_log": Option(bool, False, "Log each training image, timestep and optimizer outcome (single process, batch and accumulation 1)", negatable=True),
     "dq_delta_bits": Option(int, None, "Delta quantization bits"),
     "dq_delta_mode": Option(str, "stoch", "Delta rounding mode", ("stoch",)),
     "dq_delta_granularity": Option(str, "channel", "Delta quantization granularity", ("channel",)),
@@ -131,10 +163,11 @@ RETIRED = {key: reason for reason, keys in _RETIRED_GROUPS.items() for key in ke
 
 # Add a feature only after its training entry point has been connected and verified.
 WIRED_FEATURES = frozenset({
+    "adam_unet_state_fp32",
     "dq_triton", "optimizer_bnb", "optimizer_fast", "averaging", "te_lr", "te_mlp_fc_only",
     "noise_before_text_encoder", "downscale_freq_shift", "strict_norms", "dq", "dq_auto",
     "guardian", "rank_log", "group_loss_log", "opportunity_log", "dq_log", "report_after_training",
-    "adam_update_bound", "adam_update_bound_log",
+    "adam_update_bound", "adam_update_bound_log", "adam_variance_support", "adam_te1_share_limit", "adam_te2_share_limit",
 })
 
 
@@ -250,6 +283,8 @@ def resolve_training_config(args):
         reject_retired(key, getattr(args, "config_file", None) or "training arguments")
     requested = {key: getattr(args, key) for key in OPTIONS if hasattr(args, key)}
     values = {key: _value(key, requested[key], opt) if key in requested else opt.default for key, opt in OPTIONS.items()}
+    if values["adam_te_preset"] == "standard":
+        values.update({k: v for k, v in ADAM_TE_STANDARD.items() if k not in requested})
     _validate_ranges(values)
     if values["opportunity_log"]:
         if getattr(args, "gradient_accumulation_steps", 1) != 1 or getattr(args, "deepspeed", False):
@@ -280,6 +315,20 @@ def resolve_training_config(args):
     opt_name = (getattr(args, "optimizer_type", "") or "").lower()
     if not opt_name and getattr(args, "use_8bit_adam", False):
         opt_name = "adamw8bit"
+    if values["adam_unet_state_fp32"] == "kv_up":
+        if opt_name != "adamw8bitfast" or getattr(args, "network_train_text_encoder_only", False):
+            raise ValueError("--adam_unet_state_fp32 requires AdamW8bitFast and trainable U-Net LoRA")
+    support = values["adam_variance_support"]
+    if support != "off" and values["adam_update_bound"] != "te":
+        raise ValueError(f"--adam_variance_support {support} requires --adam_update_bound te")
+    for key in ("adam_te1_share_limit", "adam_te2_share_limit"):
+        share_limit = values[key]
+        if share_limit is None:
+            continue
+        if not 0 < share_limit < 1:
+            raise ValueError(f"--{key} must be strictly between 0 and 1")
+        if values["adam_update_bound"] != "te":
+            raise ValueError(f"--{key} requires --adam_update_bound te")
     if values["adam_update_bound"] != "off" or values["adam_update_bound_log"]:
         if opt_name != "adamw8bitfast" or getattr(args, "network_train_unet_only", False):
             raise ValueError("Adam update bound requires AdamW8bitFast and trainable SDXL text-encoder LoRA")
@@ -288,7 +337,11 @@ def resolve_training_config(args):
     if values["avg_cp"] and opt_name not in ("adamw8bit", "adamw8bitfast", "adamwbnb"):
         raise ValueError("--avg_cp requires AdamW8bit, AdamW8bitFast or AdamWBnb")
     training = {
+        "adam_unet_state_fp32": values["adam_unet_state_fp32"] == "kv_up",
         "adam_update_bound": values["adam_update_bound"] == "te",
+        "adam_variance_support": support != "off",
+        "adam_te1_share_limit": values["adam_te1_share_limit"] is not None,
+        "adam_te2_share_limit": values["adam_te2_share_limit"] is not None,
         "te_lr": values["text_encoder_lr1"] is not None or values["text_encoder_lr2"] is not None,
         "noise_before_text_encoder": values["noise_before_text_encoder"],
         "te_mlp_fc_only": values["te_mlp_fc_only"], "downscale_freq_shift": values["downscale_freq_shift"],

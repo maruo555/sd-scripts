@@ -7,7 +7,7 @@ import json
 import struct
 from pathlib import Path, PureWindowsPath
 
-from library.lora_run_schema import HEADERS, VERSION, decode_cell
+from library.lora_run_schema import HEADERS, OPTIONAL_STREAMS, VERSION, decode_cell
 from library.training_run import TrainingRun
 
 
@@ -137,7 +137,7 @@ class RunReader:
 
     def stream(self, kind):
         # Older runs have no entries for optional logs.
-        if kind in ("opportunity", "adam_bound") and kind not in self.index["artifacts"]:
+        if kind in OPTIONAL_STREAMS and kind not in self.index["artifacts"]:
             return CsvResult(kind, "disabled")
         try:
             path, info = self.artifact(kind, VERSION)

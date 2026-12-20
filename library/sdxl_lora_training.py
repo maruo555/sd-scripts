@@ -41,6 +41,7 @@ class SdxlLoraTraining:
         self.bank = self.capture = self.score = None
         self.group_timesteps = self.created_groups = None
         self.bound_optimizer = self.update_bound = None
+        self.unet_state_optimizer = None
 
     def validate_dataset(self, blueprint):
         if self.config.changes_training:
@@ -73,6 +74,8 @@ class SdxlLoraTraining:
         return create_run_controller(save_args, is_main_process, self.config)
 
     def optimizer_created(self, optimizer, descriptions):
+        if "adam_unet_state_fp32" in self.config.training_features:
+            self.unet_state_optimizer = optimizer
         if "adam_update_bound" in self.config.training_features or "adam_update_bound_log" in self.config.observation_features:
             self.bound_optimizer = optimizer
         if self.output is not None:
@@ -92,16 +95,27 @@ class SdxlLoraTraining:
             raise ValueError("Adam update bounds and per-image observations require gradient accumulation 1")
         if "guardian" in self.config.training_features:
             self.guardian = GradNormGuardian(self.config.values["grad_norm_mode"], network.parameters())
+        if self.unet_state_optimizer is not None:
+            from library.adam_unet_state import configure_kv_up
+
+            if accelerator.num_processes != 1:
+                raise ValueError("--adam_unet_state_fp32 requires a single training process")
+            configure_kv_up(accelerator.unwrap_model(network), self.unet_state_optimizer)
         if self.bound_optimizer is not None:
             from library.adam_update_bound import AdamUpdateBound
             from library.adamw8bit_fast import AdamW8bitFast
 
             if type(self.bound_optimizer) is not AdamW8bitFast or accelerator.num_processes != 1:
                 raise ValueError("Adam update bound requires a single AdamW8bitFast training process")
+            support = self.config.values.get("adam_variance_support", "off")
             self.update_bound = AdamUpdateBound.from_network(
                 accelerator.unwrap_model(network), self.bound_optimizer,
                 apply="adam_update_bound" in self.config.training_features,
                 log="adam_update_bound_log" in self.config.observation_features,
+                support_te1=support in ("te1", "te"),
+                support_te2=support in ("te2", "te"),
+                share_limit=self.config.values.get("adam_te1_share_limit"),
+                share_limit_te2=self.config.values.get("adam_te2_share_limit"),
             )
             self.bound_optimizer.adam_update_bound = self.update_bound
         if self.output is not None:
@@ -156,6 +170,7 @@ class SdxlLoraTraining:
     def after_sync_step(self, batch, loss_value, epoch, step, scheduler, skipped):
         if self.update_bound is not None and self.update_bound.log and self.output is not None:
             self.output.writer.append("adam_bound", self.update_bound.take_rows(epoch, step))
+            self.output.writer.append("adam_adjustment", self.update_bound.take_adjustment_rows(epoch, step))
         if self.output is not None and self.output.opportunity is not None:
             row = self.output.opportunity.finish(epoch, step, skipped)
             self.output.writer.append("opportunity", [row])

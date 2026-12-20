@@ -3,11 +3,15 @@ import math
 import re
 
 VERSION = 1
+OPTIONAL_STREAMS = ("opportunity", "adam_bound", "adam_adjustment")
 HEADERS = {
     "gradient": "epoch,batch_index,grad_norm,threshold,loss,grad_scale",
     "adam_bound": ("epoch,attempt_step,optimizer_calls_after,scope,mode,tensor_step,numel,limit,over_count,"
                    "repeated_count,max_streak,max_same_direction,reached_8,reached_32,reached_128,"
                    "prior_m_only_codes,max_ratio,correction_l2,original_l2,bounded_l2"),
+    "adam_adjustment": ("epoch,attempt_step,optimizer_calls_after,scope,positive_numel,applied_same_direction,"
+                        "applied_l2,support_changed,support_continued,support_delta_l2,share_numel,share_min_step,"
+                        "share_eligible,share_limit,share_before,share_after,gradient_factor"),
     "dq": ("epoch,attempt_step,scope,target,bits,common_mul_after,module,input_rms,input_abs_max,quant_range,"
            "clip_rate_raw,controller_clip_rate_ema,zero_rate,quant_error_rms_raw,log_scope_error_rms_ema,"
            "quant_error_ratio_raw,log_scope_error_ratio_ema,active_clip_band,active_clip_low,active_clip_high,"
@@ -41,6 +45,9 @@ _INT.update(("dataset_index", "sample_index", "worker_epoch", "image_index", "nu
 _INT.update(("sampled_timestep", "biased_timestep"))
 _INT.update(("tensor_step", "over_count", "repeated_count", "max_streak", "prior_m_only_codes"))
 _INT.update(("max_same_direction", "reached_8", "reached_32", "reached_128"))
+_INT.update(("positive_numel", "applied_same_direction", "support_changed", "support_continued",
+             "share_numel", "share_min_step"))
+_BOOL.add("share_eligible")
 _STR.add("mode")
 _STR.update(("image_id", "outcome"))
 _BOOL.add("lr_nonzero")

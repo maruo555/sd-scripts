@@ -2,6 +2,7 @@
 from collections import Counter
 import hashlib
 
+from tools.lora_diagnostic_adam import analyze_adam_adjustment, analyze_adam_bound
 from tools.lora_diagnostic_dq import analyze_dq
 from tools.lora_diagnostic_numbers import mean_tail, moving_average, safe_float
 from tools.lora_diagnostic_rank import analyze_rank
@@ -75,30 +76,6 @@ def analyze_promote(rows, resolved=None):
     return dict(rows=output, issues=issues, scored=sum(r["status"] == "scored" for r in output),
                 margin_wins=sum(r["margin_ok"] is True for r in output),
                 applied=sum(r["promote_applied"] is True for r in output))
-
-
-def analyze_adam_bound(rows):
-    """Count element-updates, keeping observe-only rows separate from corrected rows."""
-    by_scope = {}
-    omitted = 0
-    for row in rows:
-        key = row.get("scope"), row.get("mode")
-        size, hits = row.get("numel"), row.get("over_count")
-        streak, same = row.get("max_streak"), row.get("max_same_direction")
-        if (key[0] not in ("te1", "te2") or key[1] not in ("te", "observe")
-                or None in (size, hits, streak, same) or size <= 0 or not 0 <= hits <= size or not 0 <= same <= streak):
-            omitted += 1
-            continue
-        group = by_scope.setdefault(key, dict(scope=key[0], mode=key[1], numel=0, over_count=0,
-                                              max_streak=0, max_same_direction=0))
-        group["numel"] += size
-        group["over_count"] += hits
-        group["max_streak"] = max(group["max_streak"], streak)
-        group["max_same_direction"] = max(group["max_same_direction"], same)
-    groups = [by_scope[k] for k in sorted(by_scope)]
-    for group in groups:
-        group["over_ppm"] = 1e6 * group["over_count"] / group["numel"]
-    return dict(groups=groups, omitted=omitted)
 
 
 def analyze_opportunity(rows):
@@ -179,6 +156,14 @@ def analyze_streams(reader, streams, resolved, window=100, module_param_counts=N
         stream = streams["adam_bound"]
         stats = analyze_adam_bound(stream.rows)
         result["adam_bound"] = dict(stats, status=stream.status)
+        observed += len(stream.rows) - stats["omitted"]
+    if "adam_adjustment" in streams and streams["adam_adjustment"].status != "disabled":
+        stream = streams["adam_adjustment"]
+        stats = analyze_adam_adjustment(
+            stream.rows, streams["opportunity"].rows if "opportunity" in streams else [],
+            streams["adam_bound"].rows if "adam_bound" in streams else [],
+        )
+        result["adam_adjustment"] = dict(stats, status=stream.status)
         observed += len(stream.rows) - stats["omitted"]
     if not observed:
         statuses = ", ".join(f"{k}={v.status} ({len(v.rows)} rows)" for k, v in streams.items())

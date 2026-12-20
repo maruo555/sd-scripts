@@ -381,6 +381,30 @@
     "derived": [],
     "retired": []
   },
+  "adam_adjustment": {
+    "columns": [
+      "epoch",
+      "attempt_step",
+      "optimizer_calls_after",
+      "scope",
+      "positive_numel",
+      "applied_same_direction",
+      "applied_l2",
+      "support_changed",
+      "support_continued",
+      "support_delta_l2",
+      "share_numel",
+      "share_min_step",
+      "share_eligible",
+      "share_limit",
+      "share_before",
+      "share_after",
+      "gradient_factor"
+    ],
+    "retained": {},
+    "derived": [],
+    "retired": []
+  },
   "opportunity": {
     "columns": [
       "epoch",

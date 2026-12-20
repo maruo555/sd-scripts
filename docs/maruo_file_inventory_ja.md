@@ -4,12 +4,12 @@
 
 | 本家からの差分 | 現在の件数 |
 |---|---:|
-| 変更した本家ソース／日本語README／Git設定 | 12件／1件／1件 |
-| 追加した実行用ソース・画面 | 71件 |
-| 追加したテスト・検証コード | 58件 |
-| 追加した文書（本一覧・テスト手順を含む） | 7件 |
+| 変更した本家ソース／日本語README／Git・校正設定 | 12件／1件／2件 |
+| 追加した実行用ソース・画面 | 75件 |
+| 追加したテスト・検証コード | 62件 |
+| 追加した文書（本一覧・テスト手順を含む） | 8件 |
 | 追加したテスト用固定データ・依存環境・ライセンス | 6件 |
-| **合計** | **156件** |
+| **合計** | **166件** |
 
 - [変更した本家ファイル](#upstream-changes)
 - [追加した実行用ソース・画面](#runtime-files)
@@ -37,6 +37,7 @@
 | [library/logging_util.py](../library/logging_util.py) | 学習ループが計測した初期化時間を表示し、最初の学習バッチで進捗バーの速度計測をリセットする。 |
 | [README-ja.md](../README-ja.md) | 本家の日本語READMEから、独自機能の利用ガイドとファイル一覧へ案内する。 |
 | [.gitignore](../.gitignore) | ツールがリポジトリ直下の `.tmp/` に保存する一時ファイルをGitの追跡対象から除く。 |
+| [_typos.toml](../_typos.toml) | 探索順を検証するテストでアルファベットを逆順に指定した箇所だけをスペルチェックから除外する。 |
 
 <a id="runtime-files"></a>
 
@@ -44,9 +45,9 @@
 
 ### 実行用ソース・画面の内訳
 
-学習・生成・診断・研究台帳で実行または読み込む71件。Python 67件、Windowsの起動バッチ1件、画面・テンプレートのHTML 3件。
+学習・生成・診断・研究台帳で実行または読み込む75件。Python 70件、Windowsの起動バッチ1件、画面・テンプレートのHTML 3件、診断用JavaScript 1件。
 
-### 学習設定・更新の制御・LoRA平均（14件）
+### 学習設定・更新の制御・LoRA平均（16件）
 
 | ファイル | 役割 |
 |---|---|
@@ -55,7 +56,9 @@
 | [library/sdxl_training_options.py](../library/sdxl_training_options.py) | strict有効時、fp16入力のLayerNorm・空間GroupNorm・attentionのsoftmaxをfp32で計算し、元の型に戻す。 |
 | [library/te_training.py](../library/te_training.py) | TE1・TE2の各MLPからfc1・fc2を選び、旧LoRAを初期重みとして読み込む際にキーと倍率を照合する。 |
 | [library/adamw8bit_fast.py](../library/adamw8bit_fast.py) | bitsandbytesの更新処理の同期をまとめ、標準経路への切替も扱う。 |
-| [library/adam_update_bound.py](../library/adam_update_bound.py) | TEの8bit状態に対するAdam更新上限を計算し、必要な要素の制限と連続回数の観測を行う。 |
+| [library/adam_update_bound.py](../library/adam_update_bound.py) | TEの8bit状態に対するAdam更新上限、継続補助、要素別の連続回数を扱う。 |
+| [library/adam_gradient_share.py](../library/adam_gradient_share.py) | TE別の勾配の二乗和の履歴、占有率の観測と制限を扱う。 |
+| [library/adam_unet_state.py](../library/adam_unet_state.py) | 交差注意K・VのLoRA出力側を選び、Adamの履歴をFP32に設定。 |
 | [library/adamw_bnb.py](../library/adamw_bnb.py) | 高い8bit切替閾値で使用するAdamWとその状態精度を定義する。 |
 | [library/grad_norm_guardian.py](../library/grad_norm_guardian.py) | 勾配ノルムを観測し、その試行でoptimizerを更新するか決める。 |
 | [library/avg_ckpt_util.py](../library/avg_ckpt_util.py) | 重みをCPUに複製し、平均に使う窓を保持する。 |
@@ -83,7 +86,7 @@
 | [library/training_run.py](../library/training_run.py) | runフォルダを確保し、run ID・索引・状態を管理する。 |
 | [library/training_settings.py](../library/training_settings.py) | 要求・実効設定とGitリビジョン・依存環境の照合情報をrunに保存。 |
 | [library/training_run_weights.py](../library/training_run_weights.py) | runの保存先を解決し、保存した重みの役割・epoch到達位置・世代整理の結果を索引に登録する。実効保存間隔は共通trainerが解決する。 |
-| [library/lora_run_schema.py](../library/lora_run_schema.py) | 8種類のCSVの列、型、変換規則を定義する。 |
+| [library/lora_run_schema.py](../library/lora_run_schema.py) | 9種類のCSVの列、型、変換規則を定義する。 |
 | [library/training_diagnostics.py](../library/training_diagnostics.py) | 各観測をrunのCSVに書き出す。 |
 | [library/training_run_output.py](../library/training_run_output.py) | 学習ループからrunの作成・観測・出力確定を呼び出す。 |
 | [library/training_run_control.py](../library/training_run_control.py) | run controlのコマンド処理とサンプル生成の前後で、Pythonの乱数状態を保存・復元する。 |
@@ -106,7 +109,7 @@
 | [tools/lora_report_views.py](../tools/lora_report_views.py) | 通常比較・blind比較のHTMLを描画する。 |
 | [lora_report_templates/blind_report_detailed.html](../lora_report_templates/blind_report_detailed.html) | blind採点と詳細CSV出力に使う画面テンプレート。 |
 
-### 診断・density・tokenizer（16件）
+### 診断・density・tokenizer（18件）
 
 | ファイル | 役割 |
 |---|---|
@@ -114,7 +117,8 @@
 | [tools/lora_run_reader.py](../tools/lora_run_reader.py) | runの索引・設定・CSV・重みを読んで、同じrunのものか照合する。 |
 | [tools/lora_run_metrics.py](../tools/lora_run_metrics.py) | CSV整理で移した68項目を設定と観測値から復元する。 |
 | [tools/make_lora_diagnostic_report.py](../tools/make_lora_diagnostic_report.py) | runを選び、診断を生成するコマンドの入口。 |
-| [tools/lora_diagnostic_analysis.py](../tools/lora_diagnostic_analysis.py) | 8種類のCSVの診断集計をまとめる。 |
+| [tools/lora_diagnostic_analysis.py](../tools/lora_diagnostic_analysis.py) | 9種類のCSVの診断集計をまとめる。 |
+| [tools/lora_diagnostic_adam.py](../tools/lora_diagnostic_adam.py) | TEの上限・継続補助・占有率をまとめる。 |
 | [tools/lora_diagnostic_dq.py](../tools/lora_diagnostic_dq.py) | scopeと倍率を考慮し、通常DQ・自動DQの観測を集計する。 |
 | [tools/lora_diagnostic_rank.py](../tools/lora_diagnostic_rank.py) | rankの集計とヒートマップ用の値を作る。 |
 | [tools/lora_diagnostic_numbers.py](../tools/lora_diagnostic_numbers.py) | 診断で共用する数値の変換、移動平均、欠測処理。 |
@@ -122,6 +126,7 @@
 | [tools/lora_diagnostic_display.py](../tools/lora_diagnostic_display.py) | 診断結果をHTMLの各表示欄に組み立てる。 |
 | [tools/lora_report_publication.py](../tools/lora_report_publication.py) | 生成した診断JSON・HTMLの対応を検証して公開する。 |
 | [tools/lora_report_assets/diagnostic.html](../tools/lora_report_assets/diagnostic.html) | 診断レポートの表示テンプレート。 |
+| [tools/lora_report_assets/adam.js](../tools/lora_report_assets/adam.js) | 診断HTMLに埋め込む占有率の提示別グラフと操作。 |
 | [tools/lora_comparison.html](../tools/lora_comparison.html) | 複数のrunの診断をオフラインで比較する画面。 |
 | [tools/analyze_lora_density.py](../tools/analyze_lora_density.py) | LoRAの層・ブロック別densityを解析するコマンド。 |
 | [tools/lora_density_display.py](../tools/lora_density_display.py) | densityの解析結果をHTMLに表示する。 |
@@ -151,11 +156,11 @@
 
 ## 3. 追加したテスト・検証コード
 
-追加した検証コード58件の内訳は、pytest用52件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
+追加した検証コード62件の内訳は、pytest用56件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
 
 自動テストは合成入力や一時ファイルを使う。手動試験では、重みの読戻しにはSDXLモデルとLoRA、Guardianの更新順の確認にはモデルとデータセット、診断の再生成には完走したrunを実行者が指定する。小さなLoRAの更新比較には合成テンソルを使う。
 
-### 学習・optimizer・DQの回帰テスト（23件）
+### 学習・optimizer・DQの回帰テスト（27件）
 
 | ファイル | 役割 |
 |---|---|
@@ -173,6 +178,10 @@
 | [tests/migration/test_guardian_optimizer.py](../tests/migration/test_guardian_optimizer.py) | Guardian棄却とAMP overflowを区別し、更新順を検査。 |
 | [tests/migration/test_noise_order.py](../tests/migration/test_noise_order.py) | ノイズ抽選とTEの処理順、乱数列と保存情報の確認。 |
 | [tests/migration/test_adam_update_bound.py](../tests/migration/test_adam_update_bound.py) | TEのAdam更新上限・状態精度・境界値、観測だけの場合の動作を確認。 |
+| [tests/migration/test_adam_variance_support.py](../tests/migration/test_adam_variance_support.py) | 継続補助の対象判定と丸めの境界を検証。 |
+| [tests/migration/test_adam_gradient_share.py](../tests/migration/test_adam_gradient_share.py) | TEごとの占有率判定と勾配の復元を検証。 |
+| [tests/migration/test_adam_unet_state.py](../tests/migration/test_adam_unet_state.py) | K・V出力側は32bit Adam、ほかは従来の更新と一致することを確認。 |
+| [tests/migration/test_adam_diagnostics.py](../tests/migration/test_adam_diagnostics.py) | Adamの任意ログ・診断の集計と学習への非干渉を検証。 |
 | [tests/migration/test_adamw8bit_fast.py](../tests/migration/test_adamw8bit_fast.py) | Fastと標準optimizerの各更新・全状態・fallbackの一致。 |
 | [tests/migration/test_adamw_bnb.py](../tests/migration/test_adamw_bnb.py) | AdamWBnbの8bit切替閾値、32bit状態、棄却とreset。 |
 | [tests/migration/test_avg_window.py](../tests/migration/test_avg_window.py) | 平均窓への追加・破棄・元重みとの独立。 |
@@ -243,6 +252,7 @@
 | [docs/maruo_training_features_ja.md](maruo_training_features_ja.md) | 学習・DQ・Guardian・promote・ログなどの機能別解説。 |
 | [docs/maruo_tools_ja.md](maruo_tools_ja.md) | 診断・density・画像生成／比較・台帳・tokenizerの操作ガイド。 |
 | [docs/maruo_features_ja.md](maruo_features_ja.md) | WindowsでのTritonの任意導入、量子化方式の使い分け、学習CLIに渡す設定例。 |
+| [docs/reports/adamw8bit_sdxl_ja.md](reports/adamw8bit_sdxl_ja.md) | TEの補正とK/Vの履歴精度を選んだ根拠、数値実験と適用範囲。 |
 | [docs/migration/MIGRATION_PLAN.md](migration/MIGRATION_PLAN.md) | 移植元と本家の基準、選択移植時の設計判断・検証範囲を記録。 |
 | [tests/migration/README.md](../tests/migration/README.md) | 個人のデータセットを必要としない回帰テストと、任意の手動試験の手順。 |
 | [docs/maruo_file_inventory_ja.md](maruo_file_inventory_ja.md) | 本一覧。初回の公開構成と以後のファイルの変更を記録。 |

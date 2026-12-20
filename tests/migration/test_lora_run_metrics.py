@@ -14,7 +14,7 @@ def test_approved_68_fields_have_named_reconstruction():
         "gradient":metrics.gradient_fields({}), "group_loss":metrics.group_loss_fields({}),
         "dq":metrics.dq_fields({},None,{}), "dq_auto":metrics.dq_auto_fields({},None),
         "rank":metrics.rank_fields([],["unverified"]), "promote":metrics.promote_fields({},None,None),
-        "opportunity":{}, "adam_bound":{},  # These streams have no legacy fields.
+        "opportunity":{}, "adam_bound":{}, "adam_adjustment":{},  # No legacy fields.
     }
     assert {stream: set(fields) for stream, fields in actual.items()} == approved
 

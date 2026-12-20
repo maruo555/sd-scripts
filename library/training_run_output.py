@@ -55,6 +55,7 @@ class RunOutput:
         active = {"rank": self.rank is not None, "group_loss": self.group is not None, "gradient": bool(v["grad_norm_mode"]),
                   "opportunity": self.opportunity is not None,
                   "adam_bound": v.get("adam_update_bound_log", False),
+                  "adam_adjustment": v.get("adam_update_bound_log", False),
                   "dq": dq is not None and v["dq_delta_log"], "dq_auto": auto is not None, "promote": promote}
         self.writer = RunCsvWriter(self.run, [k for k, enabled in active.items() if enabled],
                                    expected_modules_by_scope={"unet": self.rank.module_names} if self.rank else {})
