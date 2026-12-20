@@ -6,7 +6,7 @@
 
 ## TEの更新を診断・補助する場合
 
-下表の4構成で指定するTEの更新上限と2種類のログに、両TEの継続補助と占有率制限を追加するには、[プリセット](maruo_training_features_ja.md#adam-te-preset)を使います。占有率の上限はTE1が98%、TE2が93%です。個別に指定した値を優先します。
+「独自機能なし」を除く4構成では、[プリセット](maruo_training_features_ja.md#adam-te-preset) `--adam_te_preset standard` で両TEの更新上限・継続補助・占有率制限と、Adamの診断ログ・画像別ログをまとめて有効にします。下表の `--opportunity_log` はプリセットに含まれるため、個別指定を省略できます。
 
 [検証レポート　なぜTEと交差注意のK/Vに絞ったか](reports/adamw8bit_sdxl_ja.md)で、上限を下げると後続の更新が強まる例も紹介しています。
 
@@ -16,9 +16,9 @@
 
 U-Netの交差注意でK・VのLoRA出力側だけAdamの履歴をFP32にする[実験用設定](maruo_training_features_ja.md#adam-unet-kv)は、別に `--adam_unet_state_fp32 kv_up` を追加します。プリセットだけでは無効です。
 
-下表で `--adam_update_bound te` を使う例には、必要に応じて次の引数を追加できます。すべて省略時は無効です。表の `--adam_update_bound_log` はこれらの記録も兼ねます。`--report_after_training` で[診断グラフ](maruo_training_features_ja.md#adam-diagnostics)を確認できます。
+継続補助と占有率制限には次の値が適用されます。個別に指定した値を優先します。`--report_after_training` で[診断グラフ](maruo_training_features_ja.md#adam-diagnostics)を確認できます。
 
-| 目的 | 追加例 | 選び方 |
+| 目的 | プリセットの設定 | 選び方 |
 |---|---|---|
 | 上限付近の移動が続く成分を補助 | `--adam_variance_support te` | `te` は両TE。片方なら `te1` または `te2`。 |
 | TE1の大きな勾配を制限 | `--adam_te1_share_limit 0.98` | 例は98%。まず観測だけで分布を確認できます。 |
@@ -52,8 +52,8 @@ U-Netの交差注意でK・VのLoRA出力側だけAdamの履歴をFP32にする[
 | **[学習期間・更新](maruo_training_features_ja.md#optimizer)** | `--max_train_epochs` | `40` | `40` | `40` | `40` | `40` |
 |  | `--seed` | `39` | `39` | `39` | `39` | `39` |
 |  | `--optimizer_type` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` |
-|  | `--adam_update_bound` | `off` | `te` | `te` | `te` | `te` |
-|  | `--adam_update_bound_log` | - | 指定 | 指定 | 指定 | 指定 |
+|  | `--adam_te_preset` | - | `standard` | `standard` | `standard` | `standard` |
+|  | `--adam_unet_state_fp32` | - | `kv_up`（任意） | `kv_up`（任意） | `kv_up`（任意） | `kv_up`（任意） |
 |  | `--learning_rate` | `3.5e-4` | `3.5e-4` | `3.5e-4` | `3.5e-4` | `3.5e-4` |
 |  | `--lr_scheduler` | - | `constant_with_warmup` | `constant_with_warmup` | `constant_with_warmup` | `constant_with_warmup` |
 |  | `--lr_warmup_steps` | - | `0.05` | `0.05` | `0.05` | `0.05` |
