@@ -199,5 +199,24 @@
     drawChart(canvas, chart);
     if (!el('window').hidden) drawChart(nearby, around);
   });
+  const inspection = document.getElementById('inspection');
+  if (inspection) {
+    el('inspect').hidden = false;
+    el('inspect').onclick = () => {
+      inspection.dispatchEvent(new CustomEvent('show-inspection', {detail:{step:points[selected].x}}));
+    };
+    inspection.addEventListener('show-adam', event => {
+      const {step, scope:key} = event.detail;
+      scope.value = key;
+      renderScope();
+      const p = byAttempt.get(step);
+      if (!p) return;
+      epoch.selectedIndex = epochs.findIndex(e => e.items.includes(p));
+      renderEpoch();
+      read(p.index);
+      canvas.focus({preventScroll:true});
+      el('detail').scrollIntoView({block:'start'});
+    });
+  }
   renderScope();
 })(reportData.adam_adjustment);

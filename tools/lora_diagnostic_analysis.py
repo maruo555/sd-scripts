@@ -4,6 +4,7 @@ import hashlib
 
 from tools.lora_diagnostic_adam import analyze_adam_adjustment, analyze_adam_bound
 from tools.lora_diagnostic_dq import analyze_dq
+from tools.lora_diagnostic_inspection import gradient_inspection, share_intervals
 from tools.lora_diagnostic_numbers import mean_tail, moving_average, safe_float
 from tools.lora_diagnostic_rank import analyze_rank
 from tools.lora_run_reader import promote_windows
@@ -165,6 +166,13 @@ def analyze_streams(reader, streams, resolved, window=100, module_param_counts=N
         )
         result["adam_adjustment"] = dict(stats, status=stream.status)
         observed += len(stream.rows) - stats["omitted"]
+    opportunities = streams["opportunity"].rows if "opportunity" in streams else []
+    groups = result.get("adam_adjustment", {}).get("groups", [])
+    if result["grad"]["rows"] or any(g["measured"] for g in groups):
+        images = result.get("opportunity", {}).get("images", [])
+        result["inspection"] = gradient_inspection(result["grad"], opportunities, images, resolved)
+        if groups:
+            share_intervals(groups, streams["adam_adjustment"].rows, opportunities, resolved)
     if not observed:
         statuses = ", ".join(f"{k}={v.status} ({len(v.rows)} rows)" for k, v in streams.items())
         raise ValueError(f"No usable diagnostic observations in this run: {statuses}")

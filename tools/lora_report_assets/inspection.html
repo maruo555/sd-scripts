@@ -1,0 +1,85 @@
+<section class="panel" id="inspection">
+  <div class="inspect-flex">
+    <h2>勾配とその後の履歴</h2>
+    <form id="inspect-jump">
+      <label>提示番号 <input id="inspect-step" type="number" min="1" required inputmode="numeric"></label>
+      <button type="submit">表示</button>
+    </form>
+  </div>
+  <p id="inspect-summary" class="sub"></p>
+  <div class="inspect-layout">
+    <div>
+      <h3>D01　調べる回を選ぶ</h3>
+      <div class="inspect-flex">
+        <label>範囲 <select id="inspect-epoch"></select></label>
+        <label>処理 <select id="inspect-filter">
+          <option value="optimizer_step">Adam 呼出</option>
+          <option value="all">全件</option>
+          <option value="guardian_skip">Guardian 見送り</option>
+          <option value="amp_skip">AMP 見送り</option>
+          <option value="zero">学習率ゼロの呼出</option>
+          <option value="unknown">不明・未照合</option>
+        </select></label>
+        <label>並べ方 <select id="inspect-sort">
+          <option value="g">G が大きい順</option>
+          <option value="time">記録順</option>
+        </select></label>
+        <button type="button" id="inspect-reset">絞り込み解除</button>
+      </div>
+      <p class="sub" id="inspect-count" role="status"></p>
+      <div class="table-scroll">
+        <table aria-label="勾配と処理結果"><thead id="inspect-head"></thead><tbody id="inspect-list"></tbody></table>
+      </div>
+      <div class="inspect-flex">
+        <button type="button" id="inspect-prev">前へ</button>
+        <span id="inspect-page"></span>
+        <button type="button" id="inspect-next">次へ</button>
+      </div>
+      <p class="sub">G は AMP 倍率を戻したクリップ前の全体勾配ノルムです。K/V の感度や画像の良し悪しは直接測れません。提示番号を照合できない勾配は epoch 内の batch 番号で示します。</p>
+    </div>
+    <div class="chart-card" id="inspect-selection">
+      <div class="inspect-flex">
+        <h3 id="inspect-title" tabindex="-1"></h3>
+        <button type="button" id="inspect-scatter" hidden>占有率の散布図へ</button>
+      </div>
+      <p id="inspect-meta"></p>
+      <output id="inspect-measure"></output>
+      <details id="inspect-history" open>
+        <summary>D02　この回の分は③の集計にどれだけ残るか</summary>
+        <p class="sub" id="inspect-note"></p>
+        <div id="inspect-series">
+          <div class="inspect-flex">
+            <label>横軸　後続の Adam 呼出数 <select id="inspect-span">
+              <option value="64">＋64回まで</option><option value="600" selected>＋600回まで</option>
+              <option value="3000">＋3,000回まで</option><option value="0">記録末まで</option>
+            </select></label>
+          </div>
+          <canvas id="inspect-chart" class="chart-canvas" aria-label="縦軸は選んだ回が勾配二乗の集計に占める割合（%）"></canvas>
+          <input id="inspect-lag" type="range" min="0" aria-label="起点からのAdam呼出数。左右キーで1回ずつ移動">
+          <output id="inspect-value" aria-live="polite"></output>
+          <div class="table-scroll">
+            <table aria-label="各時点の割合と、初めて基準を下回った時点">
+              <thead><tr><th>対象</th><th>直後</th><th>＋32回</th><th>＋200回</th><th>50%未満</th><th>10%未満</th></tr></thead>
+              <tbody id="inspect-times"></tbody>
+            </table>
+          </div>
+          <p class="sub">見送りは数えません。学習率ゼロでも履歴が進んだ呼出は含めます。50%・10%は集計全体に対する割合です。Adam の各要素の v や重みの移動量、画質への寄与率とは異なります。</p>
+        </div>
+      </details>
+      <div id="inspect-controls">
+        <div class="inspect-flex">
+          <b>比較する回</b>
+          <button type="button" id="inspect-image">同じ画像に絞る</button>
+        </div>
+        <p id="inspect-similar"></p>
+        <p id="inspect-control"></p>
+        <p class="sub">選んだ回を除き、学習率が非ゼロで G が有効な呼出を比較。t は100刻みです。重みや乱数は一致しない場合があります。</p>
+      </div>
+    </div>
+  </div>
+  <details class="help"><summary>記録の読み方と計算条件</summary>
+    <p>③は各テキストエンコーダーの勾配二乗の履歴に、今回分が占める割合を制限する仕組みです。直後の割合に、後続の呼出ごとに「1 − その回の適用後の割合」を掛けます。観測のみの区間では制限をかける前の観測値を使います。</p>
+    <p>同一の対象と共通の固定 β₂ を前提にした推計です。対象数が同じでも成分の入れ替わりは識別できません。呼出・履歴の途切れや対象数の変化を越えて追跡しません。直後順と＋200回順は③の判定対象で、選んだ時点まで確認できる回だけを並べます。</p>
+    <p>学習初期は過去の履歴が短いため、直後の割合が高くなりやすく、後続の勾配が小さくても長く残ります。高い値だけで除外や補正の要否は決められません。</p>
+  </details>
+</section>

@@ -237,6 +237,7 @@ def _adam_share_summary(groups):
           <canvas class="chart-canvas" id="adam-points" tabindex="0"
             aria-label="各提示の占有率。左右キーで前後の提示を確認"></canvas>
           <output id="adam-reading" aria-live="polite"></output>
+          <button type="button" id="adam-inspect" hidden>選んだ提示の勾配とその後の履歴を見る</button>
           <p class="sub">横軸は通算の提示番号、縦軸は占有率（%）です。点に触れるか左右キーで値を読めます。
           上位の提示を選ぶと、その位置に移ります。見送りの印は画像別ログで確認できた回だけに付きます。</p>
           <div id="adam-window" hidden>
@@ -397,6 +398,8 @@ def render_body(report, notes, heatmaps=""):
 
     if missing_checks:
         body += details("算出できなかった診断項目", "<ul>" + "".join("<li>" + text(v) + "</li>" for v in missing_checks) + "</ul>")
+    if report.get("inspection"):
+        body += (Path(__file__).parent / "lora_report_assets" / "inspection.html").read_text(encoding="utf-8")
     body += render_adam_bound(report.get("adam_bound"), report.get("adam_adjustment"))
     body += render_opportunity(report.get("opportunity"))
     body += render_settings(report.get("training_settings"))
@@ -610,5 +613,7 @@ def build_html(report):
     template = (assets / "diagnostic.html").read_text(encoding="utf-8")
     identity = "".join(f'<meta name="{k}" content="{escape(str(report["provenance"][k]), quote=True)}">' for k in ("run_id","session_id","generation_id"))
     script = (assets / "adam.js").read_text(encoding="utf-8") if display_report.get("adam_adjustment") else ""
+    if display_report.get("inspection"):
+        script += "\n" + (assets / "inspection.js").read_text(encoding="utf-8")
     substitutions = {"IDENTITY": identity, "BODY_HTML": body_html, "REPORT_JSON": report_json, "ADAM_SCRIPT": script}
     return re.sub(r"@@(IDENTITY|BODY_HTML|REPORT_JSON|ADAM_SCRIPT)@@", lambda match: substitutions[match.group(1)], template)
