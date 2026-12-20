@@ -27,13 +27,92 @@ def test_bound_is_sharp_for_unquantized_adam(step, betas):
     assert adam_ratio_limit(step, *betas) == pytest.approx(attained.item(), rel=1e-10)
 
 
-def test_clipping_respects_post_update_decay_sign_and_roundoff():
+def test_clipping_respects_decay_center_sign_and_roundoff():
     pre = torch.tensor([1., 1., 1., 1., 1., 1.])
     post = torch.tensor([1., 0.95, 0.5, 1.2, float("inf"), 1.0000001])
     safe, mask, _ = limit_update(pre, post, 0.9, 0.1)
     assert mask.tolist() == [False, False, True, True, False, False]
     assert torch.equal(safe[~mask], post[~mask])
     assert torch.equal(safe[mask], torch.tensor([0.8, 1.0]))
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("support", [False, True])
+def test_decay_order_changes_the_radius_but_not_the_center(late, support):
+    p = torch.nn.Parameter(torch.tensor([.5, -.5]))
+    p.grad = torch.ones_like(p)
+    cfg = dict(betas=(.9, .999), lr=.125, weight_decay=.5, eps=1e-8, skip_zeros=False,
+               optim_bits=8, min_8bit_size=2)
+    opt = SimpleNamespace(param_groups=[dict(params=[p])], state={}, get_config=lambda *args: cfg,
+                          decay_after_update=late)
+    bound = AdamUpdateBound(opt, {id(p): "te1"}, apply=True, log=True, support_te1=support)
+    saved = bound.before(opt)
+    decay = 1 - cfg["lr"] * cfg["weight_decay"]
+    center = p.detach().clone() * decay
+    radius = cfg["lr"] * decay if late else cfg["lr"]
+    codes = torch.zeros(2, dtype=torch.uint8)
+    opt.state[p] = dict(step=1, state1=codes, state2=codes.clone())
+    with torch.no_grad():
+        p.copy_(center + torch.tensor([1., -1.]))
+    bound.after(opt, saved)
+    row, = bound.take_rows(1, 1)
+    assert row["limit"] == pytest.approx(radius)
+    assert row["over_count"] == 2
+    assert torch.equal(p, center + torch.tensor([radius, -radius]))
+
+    # A proposal between the two radii should arm variance support only
+    # with post-update decay. The history comes from the same first step.
+    p.grad.fill_(.5)
+    saved = bound.before(opt)
+    opt.state[p]["step"] = 2
+    center = p.detach().clone() * decay
+    raw = center + torch.tensor([.122, -.122])
+    with torch.no_grad():
+        p.copy_(raw)
+    bound.after(opt, saved)
+    row, = bound.take_rows(1, 2)
+    assert row["over_count"] == (2 if late else 0)
+    if not late:
+        assert torch.equal(p, raw)
+    elif not support:
+        expected = radius * adam_ratio_limit(2, .9, .999)
+        assert torch.allclose((p - center).abs(), torch.full_like(p, expected))
+    else:
+        assert opt.state[p]["bound_active"].tolist() == [1, 1]
+        assert torch.allclose((p - center).abs(), torch.full_like(p, .122 * .5 / (.999 + .25) ** .5))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_bound_matches_the_installed_blockwise_cuda_decay_order():
+    bnb = pytest.importorskip("bitsandbytes")
+    from library.adamw8bit_fast import AdamW8bitFast
+
+    # Large, exactly representable lr and decay make the two orders distinct.
+    # Measure the adaptive displacement in the same kernel: its first step
+    # need not be exactly one lr even for a unit gradient.
+    init = torch.full((4096,), .5, device="cuda")
+    init[1::2].neg_()
+    stock_p, fast_p = [torch.nn.Parameter(init.clone()) for _ in range(2)]
+    delta = torch.nn.Parameter(torch.zeros_like(init))
+    unscaled = bnb.optim.AdamW8bit([delta], lr=.125, weight_decay=0.)
+    stock = bnb.optim.AdamW8bit([stock_p], lr=.125, weight_decay=.5)
+    fast = AdamW8bitFast([fast_p], lr=.125, weight_decay=.5)
+    bound = AdamUpdateBound(fast, {id(fast_p): "te2"}, apply=True, log=True, support_te2=True)
+    fast.adam_update_bound = bound
+    delta.grad = stock_p.grad = fast_p.grad = init.sign()
+    unscaled.step()
+    stock.step()
+    fast.step()
+    row, = bound.take_rows(1, 1)
+    decay = 1 - .125 * .5
+    late = (init + delta.detach()) * decay
+    early = init * decay + delta.detach()
+    assert (late - early).abs().min() > .007
+    expected = late if bound.decay_after_update else early
+    torch.testing.assert_close(stock_p.detach(), expected, rtol=0., atol=torch.finfo(init.dtype).eps)
+    assert row["limit"] == pytest.approx(.125 * (decay if bound.decay_after_update else 1.))
+    assert row["over_count"] == 0
+    assert torch.equal(stock_p, fast_p)
 
 
 @pytest.mark.parametrize("apply,log", [(False, True), (True, False), (True, True)])
@@ -44,7 +123,8 @@ def test_scope_state_counters_and_skips(apply, log):
                      state2=torch.zeros(4, dtype=torch.uint8)) for p, n in zip(params, (1, 70, 6, 0, 20))}
     state[small]["state1"] = state[small]["state1"].float()
     config = dict(betas=(0.9, 0.999), lr=1e-3, weight_decay=0.01, skip_zeros=False)
-    opt = SimpleNamespace(param_groups=[dict(params=params)], state=state, get_config=lambda *args: config)
+    opt = SimpleNamespace(param_groups=[dict(params=params)], state=state, get_config=lambda *args: config,
+                          decay_after_update=True)
     for p in params:
         if p is not inactive:
             p.grad = torch.ones_like(p)
@@ -108,7 +188,8 @@ def test_real_bnb_synthetic_outlier_and_zero_lr():
     assert no_log.take_rows(1, 2) == []
     assert all(torch.equal(reference, u) for u in (u1, u2, u3))
     assert original.abs().min() > 0.01
-    assert float(limited.abs().max()) == pytest.approx(1e-3 * (1 - 1e-3 * .01) * adam_ratio_limit(2, .9, .999))
+    decay = 1 - 1e-3 * .01 if bound.decay_after_update else 1.
+    assert float(limited.abs().max()) == pytest.approx(1e-3 * decay * adam_ratio_limit(2, .9, .999))
     assert all(torch.equal(v, final[k]) if torch.is_tensor(v) else v == final[k] for k, v in state.items())
     for instance in (observer, bound):
         row, = instance.take_rows(1, 2)
@@ -120,7 +201,8 @@ def test_one_way_runs_count_crossings_once_and_reset_on_reversal():
     p.grad = torch.ones_like(p)
     state = dict(step=1, state1=torch.ones(2, dtype=torch.uint8), state2=torch.zeros(2, dtype=torch.uint8))
     cfg = dict(betas=(.9, .999), lr=.001, weight_decay=0., skip_zeros=False)
-    opt = SimpleNamespace(state={p: state}, param_groups=[dict(params=[p])], get_config=lambda *args: cfg)
+    opt = SimpleNamespace(state={p: state}, param_groups=[dict(params=[p])], get_config=lambda *args: cfg,
+                          decay_after_update=True)
     guard = AdamUpdateBound(opt, {id(p): "te1"}, apply=False, log=True)
     for n in range(1, 132):
         batches = guard.before(opt)
@@ -139,7 +221,8 @@ def test_zero_lr_establishes_fixed_betas_before_positive_lr():
     p = torch.nn.Parameter(torch.ones(2))
     p.grad = torch.ones_like(p)
     cfg = dict(betas=(0.85, 0.99), lr=0., weight_decay=0., skip_zeros=False, optim_bits=8, min_8bit_size=2)
-    opt = SimpleNamespace(param_groups=[dict(params=[p])], state={}, get_config=lambda *args: cfg)
+    opt = SimpleNamespace(param_groups=[dict(params=[p])], state={}, get_config=lambda *args: cfg,
+                          decay_after_update=True)
     bound = AdamUpdateBound(opt, {id(p): "te1"}, apply=False, log=True)
     assert bound.before(opt) == []
     cfg.update(betas=(0.95, 0.99), lr=0.001)
@@ -151,7 +234,8 @@ def test_zero_lr_establishes_fixed_betas_before_positive_lr():
 def test_reject_unsupported_path_and_empty_coverage():
     p = torch.nn.Parameter(torch.ones(4))
     cfg = dict(betas=(0.9, 0.999), skip_zeros=False, optim_bits=8, min_8bit_size=4)
-    opt = SimpleNamespace(param_groups=[dict(params=[p])], state={}, get_config=lambda *args: cfg)
+    opt = SimpleNamespace(param_groups=[dict(params=[p])], state={}, get_config=lambda *args: cfg,
+                          decay_after_update=True)
 
     def create():
         return AdamUpdateBound(opt, {id(p): "te2"}, apply=True, log=False)

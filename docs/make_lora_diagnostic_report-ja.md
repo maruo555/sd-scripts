@@ -4,6 +4,7 @@
 `tools/make_lora_diagnostic_report.py` は、LoRA学習時のログとチェックポイントをまとめて解析し、診断用のHTML/JSONレポートを生成するツールです。
 
 - `grad_norm` ログ可視化
+- [TEの更新上限・継続補助・占有率のグラフ](sdxl_step_controls-ja.md#adam-diagnostics)。`--adam_update_bound_log` を指定して記録し、`--report_after_training` を併用すると保存後に自動で診断します。古いログの未計測項目は空欄になります。
 - `dq_delta` ログ可視化
 - LoRA重みの統計（任意）
 - LoRA情報密度のエポック推移（任意）

@@ -1121,8 +1121,12 @@ class NetworkTrainer:
 
     def train(self, args):
         use_step_controls = sdxl_step_controls.enabled(args)
-        if use_step_controls and not self.is_sdxl:
+        make_report = getattr(args, "report_after_training", False)
+        if (use_step_controls or make_report) and not self.is_sdxl:
             raise ValueError("TE update controls and --opportunity_log require sdxl_train_network.py")
+        if make_report:
+            report_name = train_util.default_if_none(args.output_name, train_util.DEFAULT_LAST_OUTPUT_NAME)
+            sdxl_step_controls.check_report_paths(args.output_dir, report_name)
         requested_training_args = training_settings.snapshot(vars(args))
         # Opt-in only: leave the legacy scope/setter behavior unchanged.
         from library.dq_mul_policy import MulPolicy, fixed_policy_resume_record, validate_fixed_policy_resume, fixed_policy_resume_load_context
@@ -2780,8 +2784,8 @@ class NetworkTrainer:
             metadata["ss_dq_mul_assignments_sha256"] = dq_mul_policy_record["assignments_sha256"]
             metadata["ss_dq_mul_policy_version"] = "1"
 
-        if getattr(args, "adam_update_bound", "off") == "te":
-            metadata["ss_adam_update_bound"] = "te"
+        if use_step_controls:
+            sdxl_step_controls.update_metadata(args, metadata)
         metadata["ss_dq_delta_scope"] = getattr(args, "dq_delta_scope", "both")
         metadata["ss_dq_delta_log_scope"] = dq_log_scope
         metadata["ss_dq_delta_auto_scope"] = dq_auto_scope
@@ -4819,6 +4823,13 @@ class NetworkTrainer:
                     _save_avg_candidate("center", final_avg_center_sd, num_train_epochs, global_step)
 
             logger.info("model saved.")
+            if make_report:
+                try:
+                    from tools.make_lora_diagnostic_report import main as make_diagnostic_report
+
+                    make_diagnostic_report(["--base_name", report_name, "--input_dir", args.output_dir], exclusive=True)
+                except Exception:
+                    logger.exception("Weights were saved, but diagnostic report generation failed.")
 
 
 def setup_parser() -> argparse.ArgumentParser:
