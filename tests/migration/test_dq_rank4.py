@@ -1,0 +1,169 @@
+"""Rank-4 dispatch, graph and RNG checks against the ordinary DQ path."""
+from argparse import Namespace
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from library import dq_rank4
+from library.dq_training import DQTraining
+from library.maruo_training_config import resolve_training_config
+from networks.lora import LoRAModule
+
+
+def adapter(rank, device, channels=640, name="lora_unet_mid_attn2_to_v"):
+    base = torch.nn.Linear(12, channels, bias=False).to(device)
+    m = LoRAModule(name, base, lora_dim=rank, alpha=1, dropout=0.3, rank_dropout=0.2).to(device)
+    torch.nn.init.normal_(m.lora_up.weight, std=0.025)
+    m.apply_to()
+    return m
+
+
+def configure(modules, **options):
+    args = dict(network_module="networks.lora", dq_delta_use_triton=True, dq_delta_bits=8, dq_delta_range_mul=2.7)
+    net = SimpleNamespace(unet_loras=modules, text_encoder_loras=[])
+    return DQTraining(resolve_training_config(Namespace(**{**args, **options})), net,
+                      total_steps=10, lr_warmup_steps=0, num_processes=1)
+
+
+def test_mixed_ranks_and_no_triton_or_opt_out(monkeypatch):
+    modules = [adapter(4, "cpu"), adapter(8, "cpu", name="lora_unet_mid_attn2_to_k")]
+    monkeypatch.setattr(dq_rank4, "supported_build", lambda: True)
+    dq = configure(modules)
+    assert hasattr(modules[0].delta_quantizer, "rank4_forward")
+    assert not hasattr(modules[1].delta_quantizer, "rank4_forward")
+    dq.begin_attempt(0)
+    for m in modules:
+        assert m(torch.ones(1, 77, 12)).shape == (1, 77, 640)
+    assert not modules[0].delta_quantizer.rank4_forward.func.checked
+    for switch in ("dq_delta_triton_rank4", "dq_delta_use_triton"):
+        configure(modules, **{switch: False})
+        assert all(not hasattr(m.delta_quantizer, "rank4_forward") for m in modules)
+    monkeypatch.setattr(dq_rank4, "supported_build", lambda: False)
+    configure(modules)
+    assert all(not hasattr(m.delta_quantizer, "rank4_forward") for m in modules)
+
+
+def run(m, x, grad, dtype=torch.float16):
+    torch.manual_seed(837)
+    with torch.autocast("cuda", dtype):
+        y = m(x)
+    grads = torch.autograd.grad(y, (x, m.lora_down.weight, m.lora_up.weight), grad)
+    return [t.detach().contiguous().view(torch.uint8) for t in (y, *grads, torch.cuda.get_rng_state(), torch.get_rng_state())]
+
+
+def assert_identical(result, ref):
+    assert len(result) == len(ref)
+    for actual, expected in zip(result, ref):
+        assert torch.equal(actual, expected)
+
+
+cuda = pytest.mark.skipif(
+    not torch.cuda.is_available() or not dq_rank4.supported_build() or torch.cuda.get_device_capability() != (12, 0),
+    reason="requires the validated CUDA/Triton target",
+)
+
+
+@cuda
+@pytest.mark.parametrize("rows,channels", [(77, 640), (77, 5120), (484, 1280), (468, 10240), (1920, 640), (2016, 5120)])
+def test_six_variants_match_dropout_output_backward_and_rng(rows, channels):
+    m = adapter(4, "cuda", channels)
+    x = torch.randn((1, rows, 12), device="cuda", requires_grad=True)
+    grad = torch.randn((1, rows, channels), device="cuda", dtype=torch.float16)
+    args = dict(dq_delta_range_mul_attn2=3.75)
+    configure([m], dq_delta_triton_rank4=False, **args).begin_attempt(0)
+    ref = run(m, x, grad)
+    configure([m], **args).begin_attempt(0)
+    driver = m.delta_quantizer.rank4_forward.func
+    for calls in (1, 2):
+        assert_identical(run(m, x, grad), ref)
+        assert driver.calls == calls and list(driver.checked.values()) == [True]
+
+
+@cuda
+def test_mixed_ranks_follow_active_attempt_and_return_after_stats():
+    four = adapter(4, "cuda")
+    eight = adapter(8, "cuda", name="lora_unet_mid_attn2_to_k")
+    x = torch.randn((1, 77, 12), device="cuda", requires_grad=True)
+    grad = torch.randn((1, 77, 640), device="cuda", dtype=torch.float16)
+
+    def sequence(enabled):
+        dq = configure([four, eight], dq_delta_triton_rank4=enabled, dq_delta_begin=0.1,
+                       dq_delta_bits_sched="0.2:6,0.3:8", dq_delta_log=True, dq_delta_log_every=4)
+        results = []
+        for step in range(5):
+            dq.begin_attempt(step)
+            results.extend(run(four, x, grad))
+            results.extend(run(eight, x, grad))
+            results.extend(dq.totals.values())
+            dq.finish_attempt(step + 1, epoch=1, guardian_skipped=False)
+            if enabled:
+                assert four.delta_quantizer.rank4_forward.func.calls == (0, 1, 1, 1, 2)[step]
+                assert not hasattr(eight.delta_quantizer, "rank4_forward")
+        return results
+
+    assert_identical(sequence(True), sequence(False))
+
+
+@cuda
+@pytest.mark.parametrize("case", [
+    "mismatch", "check_error", "launch_error", "unverified_gpu", "rank8", "layout", "batch", "bf16",
+    "multiplier", "hook", "warmup", "stats", "auto", "bits", "outside_attempt", "eval",
+])
+def test_original_route_preserves_draws_and_gradients(monkeypatch, case):
+    m = adapter(8 if case == "rank8" else 4, "cuda")
+    n = 2 if case == "batch" else 1
+    rows = 78 if case == "layout" else 77
+    x = torch.randn((n, rows, 12), device="cuda", requires_grad=True)
+    grad = torch.randn((n, rows, 640), device="cuda", dtype=torch.float16)
+    dtype = torch.bfloat16 if case == "bf16" else torch.float16
+    options = {
+        "warmup": dict(dq_delta_begin=0.5),
+        "stats": dict(dq_delta_log=True, dq_delta_log_every=1, dq_delta_triton_stats=True),
+        "auto": dict(dq_delta_auto_range_mul=True, dq_delta_auto_every=1),
+        "bits": dict(dq_delta_bits_sched="0:6"),
+    }.get(case, {})
+    if case == "multiplier":
+        m.multiplier = 0.5
+    if case == "hook":
+        m.lora_up.register_forward_hook(lambda module, args, y: y * 0.5)
+    if case == "eval":
+        m.eval()
+
+    def prepare(enabled):
+        dq = configure([m], dq_delta_triton_rank4=enabled, **options)
+        if case != "outside_attempt":
+            dq.begin_attempt(0)
+        return dq
+
+    def exercise(dq):
+        dq.totals.clear()
+        result = run(m, x, grad, dtype)
+        return result + list(dq.totals.values())
+
+    ref = exercise(prepare(False))
+
+    def fail(*args):
+        raise RuntimeError("simulated kernel failure")
+
+    if case == "check_error":
+        monkeypatch.setattr(dq_rank4, "_check", fail)
+    if case == "mismatch":
+        monkeypatch.setattr(dq_rank4, "_check", lambda *args: False)
+    if case == "launch_error":
+        from library import dq_rank4_kernel
+        monkeypatch.setattr(dq_rank4, "_check", lambda *args: True)
+        monkeypatch.setattr(dq_rank4_kernel, "launch", fail)
+    if case == "unverified_gpu":
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *args: (8, 9))
+
+    dq = prepare(True)
+    for _ in range(2):
+        assert_identical(exercise(dq), ref)
+        if case == "rank8":
+            assert not hasattr(m.delta_quantizer, "rank4_forward")
+            continue
+        driver = m.delta_quantizer.rank4_forward.func
+        assert driver.calls == 0
+        assert driver.disabled == (case in ("check_error", "launch_error", "unverified_gpu"))
+        assert list(driver.checked.values()) == {"mismatch": [False], "launch_error": [True]}.get(case, [])

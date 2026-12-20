@@ -1,6 +1,7 @@
 """Per-run, per-attempt training state for SDXL LoRA delta quantization."""
 from dataclasses import dataclass
 from functools import partial
+import logging
 import math
 
 import torch
@@ -42,8 +43,6 @@ class DQTraining:
 
             self.triton_quantizer = quantize_delta_triton
         elif self.values["dq_delta_triton_stats"]:
-            import logging
-
             logging.getLogger(__name__).warning("--dq_delta_triton_stats needs --dq_delta_use_triton; using Torch statistics")
         self.fused_scopes = frozenset()
         self.packed_sinks = {}
@@ -62,11 +61,30 @@ class DQTraining:
         self.common_mul = self.auto_controller.mul if self.auto_controller else policy.base
         self.log_scope = self.values["dq_delta_log_scope"]
         self.auto_scope = self.values["dq_delta_auto_scope"]
+        rank4 = None
+        candidates = 0
+        if self.triton_quantizer is not None and self.values["dq_delta_triton_rank4"]:
+            from library.dq_rank4 import Rank4DQ, supported_build
+
+            if supported_build():
+                rank4 = Rank4DQ(self)
+            else:
+                logging.getLogger(__name__).info("DQ rank-4 fusion unavailable for this build. Using original DQ.")
         for module in modules:
             row = assignments[module.lora_name]
             if scope_includes(self.values["dq_delta_scope"], row["component"]):
                 part = "unet" if row["component"] == "unet" else "te"
-                module.delta_quantizer = partial(self._quantize, part, row["mul"] if fixed_overrides else None)
+                fixed_mul = row["mul"] if fixed_overrides else None
+                module.delta_quantizer = partial(self._quantize, part, fixed_mul)
+                if rank4 is not None and getattr(module, "lora_dim", None) == 4:
+                    module.delta_quantizer.rank4_forward = partial(rank4, fixed_mul)
+                    candidates += 1
+
+        if self.triton_quantizer is not None:
+            logging.getLogger(__name__).info(
+                "DQ rank-4 fusion: %s, %d candidate modules (checked on first use)",
+                "auto" if rank4 is not None else "off", candidates,
+            )
 
         self.attempt = None
         self.progress = 0.0

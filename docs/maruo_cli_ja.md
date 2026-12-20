@@ -104,6 +104,7 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 | `--dq_delta_auto_warmup_updates` | 整数 ≥ 0 | `0`（自動） | warmup中に待つ有効観測数。0なら現在40回。帯内のEMAが3回続くと早期終了。 |
 | `--dq_delta_qerr_per_clip_floor` | 正の実数 | `0.001` | `clip_rate_low_auto` の誤差判定で、clip率を分母に使うときの下限。 |
 | `--dq_delta_use_triton` | フラグ | OFF | 対応するCUDA入力の量子化にTritonを使う。対象外ではPyTorch経路を使用。 |
+| `--dq_delta_triton_rank4` | フラグ | ON | Triton量子化が有効なとき、[対応するrank 4の層](maruo_training_features_ja.md#triton)で一括処理を自動選択。`--no-dq_delta_triton_rank4` で従来のTriton処理に固定。 |
 | `--dq_delta_triton_stats` | フラグ | OFF | Triton量子化時、対応する観測で統計の融合を試す。単独指定ではTorchの統計処理を使う。 |
 
 | `--dq_delta_auto_preset` の値 | 目標clip率（割合） |
