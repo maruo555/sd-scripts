@@ -2,7 +2,7 @@
 import csv
 import logging
 
-from library.lora_run_schema import HEADERS, VERSION, encode_cell
+from library.lora_run_schema import HEADERS, OPTIONAL_STREAMS, VERSION, encode_cell
 
 logger = logging.getLogger(__name__)
 
@@ -20,7 +20,7 @@ class RunCsvWriter:
         if unknown:
             raise ValueError(f"Unknown CSV streams: {unknown}")
         for kind, header in HEADERS.items():
-            if kind in ("opportunity", "adam_bound") and kind not in self.enabled:
+            if kind in OPTIONAL_STREAMS and kind not in self.enabled:
                 continue
             path = run.directory / f"{kind}.csv"
             details = {}
@@ -51,7 +51,7 @@ class RunCsvWriter:
         if kind == "gradient":
             if encoded and int(encoded[-1][1]) % 100 == 0:
                 self.flush(kind)
-        elif kind in ("opportunity", "adam_bound"):
+        elif kind in OPTIONAL_STREAMS:
             if len(self.pending[kind]) >= 100:
                 self.flush(kind)
         elif kind == "group_loss":
@@ -67,8 +67,8 @@ class RunCsvWriter:
 
     def end_epoch(self, step):
         self.flush("group_loss")
-        self.flush("opportunity")
-        self.flush("adam_bound")
+        for kind in OPTIONAL_STREAMS:
+            self.flush(kind)
         self.group_flush_step = step
 
     def _write_rows(self, kind, rows):

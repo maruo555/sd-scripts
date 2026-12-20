@@ -221,6 +221,35 @@ summary:focus-visible { outline: 2px solid #2563eb; outline-offset: 3px; }
 .constant-charts { grid-column: 1 / -1; min-width: 0; }
 .constant-charts .chart-grid { margin-top: 10px; }
 .chart-card[hidden] { display: none; }
+#adam_bound { font-variant-numeric: tabular-nums; }
+#adam_bound .chart-grid { margin-top: 12px; }
+#adam-window { border-top: 1px solid var(--line); padding: 14px 0; }
+#adam_bound .chart-card { min-width: 0; }
+#adam_bound .chart-canvas { cursor: crosshair; }
+#adam_bound output {
+  display: block;
+  padding: 6px 10px;
+  background: #f0fdfa;
+  border-left: 3px solid var(--info);
+  font-size: 13px;
+  line-height: 1.7;
+}
+#adam-detail { margin-top: 14px; padding: 14px; }
+#adam-points { height: 300px; }
+.adam-controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+#adam_bound :is(select, button) {
+  cursor: pointer;
+  padding: 6px 10px;
+  border: 1px solid #99c3c3;
+  border-radius: 6px;
+  font: inherit;
+  background: #f6fffe;
+  color: #115e59;
+}
+#adam_bound button:hover { background: var(--info-bg); }
+#adam_bound button:disabled { opacity: .55; cursor: default; }
+#adam-events td { text-align: right; }
+#adam-events td:first-child { text-align: left; }
 .dq-scope-control { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
 .dq-scope-control select { padding: 8px 12px; border: 1px solid #b6c8df; border-radius: 6px; color: #173354; background: white; }
 .table-scroll { overflow-x: auto; }
@@ -319,8 +348,14 @@ function buildYAxisTicks(bounds, chart) {
 
   let step = null;
   let ticks = [];
-  if (finite(chart.y_tick_step) && chart.y_tick_step > 0) {
-    step = chart.y_tick_step;
+  let spacing = chart.y_tick_step;
+  if (chart.id?.startsWith('adam_') && !spacing && !chart.y_tick_nice_integer) {
+    const raw = (maxVal - minVal) / 5;
+    const unit = Math.pow(10, Math.floor(Math.log10(raw)));
+    spacing = unit * [1, 2, 2.5, 5, 10].find(v => v * unit >= raw);
+  }
+  if (finite(spacing) && spacing > 0) {
+    step = spacing;
     let start = Math.floor(minVal / step) * step;
     let end = Math.ceil(maxVal / step) * step;
     let count = Math.round((end - start) / step) + 1;
@@ -357,6 +392,9 @@ function buildYAxisTicks(bounds, chart) {
 }
 
 function formatTickValue(value, chart, step) {
+  if (chart.id?.startsWith('adam_') && Math.abs(value) > 0 && (Math.abs(value) < .001 || Math.abs(value) >= 1e5)) {
+    return value.toExponential(1);
+  }
   if (chart.y_tick_integer || chart.y_tick_nice_integer) {
     return Math.round(value).toString();
   }
@@ -409,6 +447,8 @@ function computeBounds(chart) {
   });
 
   if (!hasData) return null;
+  if (finite(chart.x_min_fixed)) xMin = chart.x_min_fixed;
+  if (finite(chart.x_max_fixed)) xMax = chart.x_max_fixed;
   if (Math.abs(yMax - yMin) < 1e-12) {
     const pad = Math.abs(yMax || 1) * 0.05 + 1e-6;
     yMin -= pad;
@@ -482,7 +522,7 @@ function drawChart(canvas, chart) {
 
   const markers = reduceMarkers(chart.markers, 12);
   ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = '#cbd5e1';
+  ctx.strokeStyle = chart.marker_color || '#cbd5e1';
   markers.forEach((marker) => {
     if (!finite(marker.x)) return;
     const t = (marker.x - bounds.xMin) / (bounds.xMax - bounds.xMin);
@@ -511,6 +551,7 @@ function drawChart(canvas, chart) {
     for (let i = 0; i < n; i += 1) {
       const x = xVals[i];
       const y = yVals[i];
+      if (series.points_only) break;
       if (!finite(x) || !finite(y)) {
         moved = false;
         continue;
@@ -524,18 +565,28 @@ function drawChart(canvas, chart) {
         ctx.lineTo(px, py);
       }
     }
+    if (series.dashed) ctx.setLineDash([5, 4]);
     ctx.stroke();
+    ctx.setLineDash([]);
     for (let i = 0; i < n; i += 1) {
       if (!finite(xVals[i]) || !finite(yVals[i])) continue;
       const before = i > 0 && finite(xVals[i - 1]) && finite(yVals[i - 1]);
       const after = i + 1 < n && finite(xVals[i + 1]) && finite(yVals[i + 1]);
-      if (before || after) continue;
+      if (!series.points_only && (before || after)) continue;
       const px = margin.left + ((xVals[i] - bounds.xMin) / (bounds.xMax - bounds.xMin)) * chartW;
       const py = margin.top + chartH - ((yVals[i] - yAxis.min) / yRange) * chartH;
       ctx.fillStyle = series.color || '#2563eb';
       ctx.beginPath();
-      ctx.arc(px, py, 2.5, 0, 2 * Math.PI);
-      ctx.fill();
+      if (series.symbol === 'cross') {
+        ctx.moveTo(px - 3, py + 4); ctx.lineTo(px + 3, py + 10);
+        ctx.moveTo(px + 3, py + 4); ctx.lineTo(px - 3, py + 10);
+        ctx.stroke();
+      } else if (series.symbol === 'square') {
+        ctx.fillRect(px - 3, py - 3, 6, 6);
+      } else {
+        ctx.arc(px, py, series.radius || 2.5, 0, 2 * Math.PI);
+        ctx.fill();
+      }
     }
   });
 
@@ -574,6 +625,43 @@ function drawChart(canvas, chart) {
       ctx.fillText(name, entry.x + 14, entry.y);
     });
   }
+  canvas.dataX = (event) => {
+    const rect = canvas.getBoundingClientRect();
+    const local = (event.clientX - rect.left) * width / rect.width;
+    return bounds.xMin + (local - margin.left) / chartW * (bounds.xMax - bounds.xMin);
+  };
+}
+
+function addAdamReadout(canvas, card, chart) {
+  const out = document.createElement('output');
+  card.appendChild(out);
+  canvas.tabIndex = 0;
+  canvas.setAttribute('aria-label', chart.title + '。左右キーでepochを確認');
+  const epochs = [...new Set(chart.series.flatMap(s => s.x || chart.x))].sort((a, b) => a - b);
+  let index = 0;
+  const show = (i) => {
+    index = Math.max(0, Math.min(epochs.length - 1, i));
+    const epoch = epochs[index];
+    const values = chart.series.map(s => {
+      const value = s.y[(s.x || chart.x).indexOf(epoch)];
+      if (!finite(value)) return '';
+      return s.points_only ? '発動あり' : s.name + ' ' + Number(value.toPrecision(5));
+    }).filter(Boolean);
+    out.textContent = ['epoch ' + epoch, ...values].join('　');
+  };
+  const pick = event => {
+    if (!canvas.dataX) return;
+    const x = canvas.dataX(event);
+    show(epochs.reduce((best, e, i) => Math.abs(e - x) < Math.abs(epochs[best] - x) ? i : best, 0));
+  };
+  canvas.addEventListener('pointermove', pick);
+  canvas.addEventListener('pointerdown', pick);
+  canvas.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    show(index + (event.key === 'ArrowLeft' ? -1 : 1));
+  });
+  show(0);
 }
 
 function appendSeriesLegend(parent, chart) {
@@ -653,6 +741,7 @@ function mountCharts(containerId, charts) {
       const canvas = document.createElement('canvas');
       canvas.className = 'chart-canvas';
       card.appendChild(canvas);
+      if (containerId.startsWith('charts-adam_')) addAdamReadout(canvas, card, chart);
       appendSeriesLegend(card, chart);
       states.push({ canvas, chart });
     }
@@ -679,6 +768,7 @@ function mountCharts(containerId, charts) {
 }
 
 Object.entries(reportData.charts || {}).forEach(([section, charts]) => mountCharts(`charts-${section}`, charts));
+@@ADAM_SCRIPT@@
 
 </script>
 </body>

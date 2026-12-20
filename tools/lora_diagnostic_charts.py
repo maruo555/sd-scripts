@@ -840,6 +840,56 @@ def _chart(chart_id, title, axis, rows, x_key, fields, *, condition=None):
     return dict(id=chart_id, title=title, x_label=axis, x=x, series=series, comparison_condition=condition or {})
 
 
+def _adam_charts(data):
+    """Use full-resolution epochs so isolated outliers never disappear into bins."""
+    charts = defaultdict(list)
+    bound = (data.get("adam_bound") or {}).get("groups", [])
+    proposals = {g["scope"]: {e["epoch"]: e for e in g["epochs"]} for g in bound if g["mode"] == "te"}
+    for name, title in [("over_ppm", "上限超過数 / 100万要素"), ("max_ratio", "最大の更新提案 / 上限（倍）")]:
+        series = []
+        for g in bound:
+            label = g["scope"].upper() + (" 観測のみ" if g["mode"] == "observe" else "")
+            line = _chart(name, title, "Epoch", g["epochs"], "epoch", [(name, label)])
+            if line["series"]:
+                series.append(dict(line["series"][0], x=line["x"], color=ColorPalette[len(series)]))
+        if series:
+            charts["adam_bound"].append(dict(id="adam_" + name, title=title, x_label="Epoch",
+                                               series=series, y_min_fixed=0))
+
+    for group in (data.get("adam_adjustment") or {}).get("groups", []):
+        scope = group["scope"]
+        label = scope.upper() + "　"
+        epochs = group["epochs"]
+        if group["positive_numel"]:
+            rows = []
+            for e in epochs:
+                base = proposals.get(scope, {}).get(e["epoch"], {})
+                proposal = base.get("max_same_direction") if base.get("numel") == e["positive_numel"] else None
+                rows.append(dict(e, proposal=proposal))
+            for name, title, fields in [
+                ("streak", "同方向の最長連続（回）", [("proposal", "上限超過の提案"), ("applied_same_direction", "適用後 99.9%以上")]),
+                ("changed", "継続補助で変わった数 / 100万要素", [("hit_change_ppm", "今回超過"), ("continuation_ppm", "継続分")]),
+                ("distance", "継続補助による差 / 最終移動量（%）", [("distance_pct", "相対距離")]),
+            ]:
+                chart = _chart(f"adam_{scope}_{name}", label + title, "Epoch", rows, "epoch", fields)
+                if chart["series"]:
+                    chart.update(y_min_fixed=0, y_tick_nice_integer=(name == "streak"))
+                    charts["adam_support"].append(chart)
+        if group["eligible"]:
+            chart = _chart(f"adam_{scope}_share", label + "判定前の占有率（%）", "Epoch", epochs, "epoch",
+                           [("share_peak", "最大"), ("share_p95", "95%点")])
+            chart.update(y_min_fixed=0, y_max_fixed=100, y_tick_step=25)
+            if group["share_limit"] is not None:
+                chart["series"].append(dict(name="設定値", color="#a3490b", dashed=True, is_reference=True,
+                                             y=[100 * group["share_limit"]] * len(epochs)))
+            fired = [e for e in epochs if e["interventions"]]
+            if fired:
+                chart["series"].append(dict(name="発動したepoch", color="#c2410c", points_only=True,
+                                             x=[e["epoch"] for e in fired], y=[e["share_peak"] for e in fired]))
+            charts["adam_share"].append(chart)
+    return charts
+
+
 def report_charts(data, trend=None):
     grad, dq, rank, group = (data[k] for k in ("grad", "dq", "rank", "group_loss"))
     groups_for_chart = dict(step_rows=[{"global_step": r["attempt_step"], "group": r["group"],
@@ -903,6 +953,7 @@ def report_charts(data, trend=None):
     chart = _chart("promote_proxy_loss","固定bankのproxy loss","Epoch",data["promote"]["rows"],"epoch",
                    [("raw_proxy_loss","raw"),("selected_proxy_loss","候補")])
     charts["promote"] = [chart] if chart["series"] else []
+    charts.update(_adam_charts(data))
     for section in ("rank", "group_loss"):
         for chart in charts[section]:
             chart["x_label"] = "Attempt step"
