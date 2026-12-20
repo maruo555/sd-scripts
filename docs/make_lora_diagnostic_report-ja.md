@@ -4,6 +4,7 @@
 `tools/make_lora_diagnostic_report.py` は、LoRA学習時のログとチェックポイントをまとめて解析し、診断用のHTML/JSONレポートを生成するツールです。
 
 - `grad_norm` ログ可視化
+- [TEの更新上限・継続補助・占有率のグラフ](sdxl_step_controls-ja.md#adam-diagnostics)。`--adam_update_bound_log` を指定して記録し、`--report_after_training` を併用すると保存後に自動で診断します。古いログの未計測項目は空欄になります。
 - `dq_delta` ログ可視化
 - LoRA重みの統計（任意）
 - LoRA情報密度のエポック推移（任意）
@@ -83,9 +84,11 @@ python tools\make_lora_diagnostic_report.py --base_name loraname --input_dir ..\
 ```
 
 ## ファイルが無い場合の動作
-`gradient_logs` / `dq_delta_logs` / `rank_logs` / `group_loss_*` / `dq_delta_auto` のうち、1種類以上のログがあればレポートを生成します。
+学習時の `--report_after_training` では今回出力したファイルだけを読みます。ログがない場合も設定と重みの解析結果を表示し、学習推移は未計測と明記します。画像別ログだけでも更新処理の呼び出しと見送りの回数を確認できます。
 
-- どのログも無い場合  
+手動で実行する場合は、同じ学習のファイルをそろえてください。`gradient_logs` / `dq_delta_logs` / `rank_logs` / `group_loss_*` / `dq_delta_auto` / `adam_bound` / `adam_adjustment` / `opportunity` のうち、1種類以上のログがあればレポートを生成します。
+
+- 手動実行でどのログも無い場合
   `FileNotFoundError: 入力ログが見つかりません: ...`
 
 `dq_delta_auto` は任意です。無い場合は自動でスキップして続行します。  

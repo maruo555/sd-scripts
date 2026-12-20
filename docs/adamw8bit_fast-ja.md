@@ -2,9 +2,16 @@
 
 ## 概要
 
+[検証レポート　なぜTEと交差注意のK/Vに絞ったか](reports/adamw8bit_sdxl_ja.md)では、8bitの履歴を維持する場合と一部をFP32に切り替える場合の違いをまとめています。
+
+- TEで試す場合は [`--adam_te_preset standard`](sdxl_step_controls-ja.md#adam-te-preset) を指定します。
+- U-Netの交差注意のうち、K/VのLoRA出力側だけ履歴をFP32にする場合は [`--adam_unet_state_fp32 kv_up`](sdxl_step_controls-ja.md#adam-unet-kv) を別に指定します。
+
 以下は追加の上限補正と観測を省略した場合の説明です。SDXL LoRA で `--adam_update_bound te` や `--adam_update_bound_log` を使う場合は高速経路が必須です。ログの集計には追加の同期が生じます。[TE だけを対象にする理由・計算式・使い方](sdxl_step_controls-ja.md#adam-update-bound)をご覧ください。
 
-`AdamW8bitFast`は、bitsandbytesの`AdamW8bit`と同じparameter更新・optimizer stateを使いながら、CUDA同期回数だけを削減する実験用optimizerです。
+既定の`AdamW8bitFast`は、bitsandbytesの`AdamW8bit`と同じparameter更新・optimizer stateを使いながら、CUDA同期回数を削減します。
+
+SDXL LoRAでは、[両TE用のプリセット](sdxl_step_controls-ja.md#adam-te-preset)と[U-NetのK・V限定の32bit履歴](sdxl_step_controls-ja.md#adam-unet-kv)を独立に選べます。これらの補正を使う場合は更新結果や状態の精度が変わります。
 
 bitsandbytesのforkや、venv内の`site-packages`の書き換えは不要です。このリポジトリ内の [library/adamw8bit_fast.py](../library/adamw8bit_fast.py) が`bnb.optim.AdamW8bit`を継承します。
 

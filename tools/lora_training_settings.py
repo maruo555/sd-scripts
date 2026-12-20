@@ -141,7 +141,7 @@ def _validate_resolved(data):
                 raise ValueError("invalid optimizer group index")
 
 
-def load_training_settings(input_dir, base_name, model_path, manifest_path=None):
+def load_training_settings(input_dir, base_name, model_path, manifest_path=None, *, discover_records=True):
     """Select a whole source. Never fill sidecar gaps from checkpoint metadata."""
     result = dict(schema_version=1, status="unavailable", source="none", values={}, notes=[],
                   checkpoint={"path": str(model_path), "status": "unavailable", "metadata": {}})
@@ -157,6 +157,9 @@ def load_training_settings(input_dir, base_name, model_path, manifest_path=None)
     candidates, unreadable = [], []
     if manifest_path:
         paths = [Path(manifest_path)]
+    elif not discover_records:
+        # A failed record write must not attach an older run's settings.
+        paths = []
     else:
         try:
             paths = sorted((Path(input_dir) / "run_records").glob("*/manifest.json"))

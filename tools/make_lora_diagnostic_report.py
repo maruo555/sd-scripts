@@ -7,12 +7,15 @@ import re
 import statistics
 from collections import Counter, defaultdict
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
+    from tools.lora_diagnostic_adam import read_adam_data
     from tools.lora_training_settings import load_training_settings
     from tools.lora_dq_report import build_auto_monitor, group_dq_rows, mul_settings, recorded_bool, scope_charts
 except ModuleNotFoundError:
+    from lora_diagnostic_adam import read_adam_data
     from lora_training_settings import load_training_settings
     from lora_dq_report import build_auto_monitor, group_dq_rows, mul_settings, recorded_bool, scope_charts
 
@@ -1583,6 +1586,66 @@ def sanitize_json(value: Any) -> Any:
     return value
 
 
+def _chart(chart_id, title, axis, rows, x_key, fields, *, condition=None):
+    x = [r[x_key] for r in rows]
+    series = []
+    for i, (field, name) in enumerate(fields):
+        values = [safe_float(r.get(field)) for r in rows]
+        if any(v is not None for v in values):
+            series.append(dict(name=name, color=ColorPalette[i % len(ColorPalette)], y=values))
+    return dict(id=chart_id, title=title, x_label=axis, x=x, series=series, comparison_condition=condition or {})
+
+
+def _adam_charts(data):
+    """Use full-resolution epochs so isolated outliers never disappear into bins."""
+    charts = defaultdict(list)
+    bound = (data.get("adam_bound") or {}).get("groups", [])
+    proposals = {g["scope"]: {e["epoch"]: e for e in g["epochs"]} for g in bound if g["mode"] == "te"}
+    for name, title in [("over_ppm", "上限超過数 / 100万要素"), ("max_ratio", "最大の更新提案 / 上限（倍）")]:
+        series = []
+        for g in bound:
+            label = g["scope"].upper() + (" 観測のみ" if g["mode"] == "observe" else "")
+            line = _chart(name, title, "Epoch", g["epochs"], "epoch", [(name, label)])
+            if line["series"]:
+                series.append(dict(line["series"][0], x=line["x"], color=ColorPalette[len(series)]))
+        if series:
+            charts["adam_bound"].append(dict(id="adam_" + name, title=title, x_label="Epoch",
+                                               series=series, y_min_fixed=0))
+
+    for group in (data.get("adam_adjustment") or {}).get("groups", []):
+        scope = group["scope"]
+        label = scope.upper() + "　"
+        epochs = group["epochs"]
+        if group["positive_numel"]:
+            rows = []
+            for e in epochs:
+                base = proposals.get(scope, {}).get(e["epoch"], {})
+                proposal = base.get("max_same_direction") if base.get("numel") == e["positive_numel"] else None
+                rows.append(dict(e, proposal=proposal))
+            for name, title, fields in [
+                ("streak", "同方向の最長連続（回）", [("proposal", "上限超過の提案"), ("applied_same_direction", "適用後 99.9%以上")]),
+                ("changed", "継続補助で変わった数 / 100万要素", [("hit_change_ppm", "今回超過"), ("continuation_ppm", "継続分")]),
+                ("distance", "継続補助による差 / 最終移動量（%）", [("distance_pct", "相対距離")]),
+            ]:
+                chart = _chart(f"adam_{scope}_{name}", label + title, "Epoch", rows, "epoch", fields)
+                if chart["series"]:
+                    chart.update(y_min_fixed=0, y_tick_nice_integer=(name == "streak"))
+                    charts["adam_support"].append(chart)
+        if group["eligible"]:
+            chart = _chart(f"adam_{scope}_share", label + "判定前の占有率（%）", "Epoch", epochs, "epoch",
+                           [("share_peak", "最大"), ("share_p95", "95%点")])
+            chart.update(y_min_fixed=0, y_max_fixed=100, y_tick_step=25)
+            if group["share_limit"] is not None:
+                chart["series"].append(dict(name="設定値", color="#a3490b", dashed=True, is_reference=True,
+                                             y=[100 * group["share_limit"]] * len(epochs)))
+            fired = [e for e in epochs if e["interventions"]]
+            if fired:
+                chart["series"].append(dict(name="発動したepoch", color="#c2410c", points_only=True,
+                                             x=[e["epoch"] for e in fired], y=[e["share_peak"] for e in fired]))
+            charts["adam_share"].append(chart)
+    return charts
+
+
 def build_chart_payload(
     grad_data: Optional[Dict[str, Any]],
     dq_data: Optional[Dict[str, Any]],
@@ -2483,6 +2546,9 @@ def build_html(report: Dict[str, Any]) -> str:
             heatmap_cards.append(render_rank_heatmap_card(title, subtitle, heatmap, fixed_max=fixed_max))
     heatmaps = "<div class='heatmap-grid'>" + "".join(heatmap_cards) + "</div>" if heatmap_cards else ""
     body_html = render_body(display_report, display_notes, heatmaps)
+    adam_script = ""
+    if display_report.get("adam_adjustment"):
+        adam_script = (Path(__file__).parent / "lora_report_assets" / "adam.js").read_text(encoding="utf-8")
 
     return f"""<!DOCTYPE html>
 <html lang="ja">
@@ -2706,6 +2772,35 @@ summary:focus-visible {{ outline: 2px solid #2563eb; outline-offset: 3px; }}
 .constant-charts {{ grid-column: 1 / -1; min-width: 0; }}
 .constant-charts .chart-grid {{ margin-top: 10px; }}
 .chart-card[hidden] {{ display: none; }}
+#adam_bound {{ font-variant-numeric: tabular-nums; }}
+#adam_bound .chart-grid {{ margin-top: 12px; }}
+#adam-window {{ border-top: 1px solid var(--line); padding: 14px 0; }}
+#adam_bound .chart-card {{ min-width: 0; }}
+#adam_bound .chart-canvas {{ cursor: crosshair; }}
+#adam_bound output {{
+  display: block;
+  padding: 6px 10px;
+  background: #f0fdfa;
+  border-left: 3px solid var(--info);
+  font-size: 13px;
+  line-height: 1.7;
+}}
+#adam-detail {{ margin-top: 14px; padding: 14px; }}
+#adam-points {{ height: 300px; }}
+.adam-controls {{ display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }}
+#adam_bound :is(select, button) {{
+  cursor: pointer;
+  padding: 6px 10px;
+  border: 1px solid #99c3c3;
+  border-radius: 6px;
+  font: inherit;
+  background: #f6fffe;
+  color: #115e59;
+}}
+#adam_bound button:hover {{ background: var(--info-bg); }}
+#adam_bound button:disabled {{ opacity: .55; cursor: default; }}
+#adam-events td {{ text-align: right; }}
+#adam-events td:first-child {{ text-align: left; }}
 .dq-scope-control {{ display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 12px 0; }}
 .dq-scope-control select {{ padding: 8px 12px; border: 1px solid #b6c8df; border-radius: 6px; color: #173354; background: white; }}
 .table-scroll {{ overflow-x: auto; }}
@@ -2804,8 +2899,14 @@ function buildYAxisTicks(bounds, chart) {{
 
   let step = null;
   let ticks = [];
-  if (finite(chart.y_tick_step) && chart.y_tick_step > 0) {{
-    step = chart.y_tick_step;
+  let spacing = chart.y_tick_step;
+  if (chart.id?.startsWith('adam_') && !spacing && !chart.y_tick_nice_integer) {{
+    const raw = (maxVal - minVal) / 5;
+    const unit = Math.pow(10, Math.floor(Math.log10(raw)));
+    spacing = unit * [1, 2, 2.5, 5, 10].find(v => v * unit >= raw);
+  }}
+  if (finite(spacing) && spacing > 0) {{
+    step = spacing;
     let start = Math.floor(minVal / step) * step;
     let end = Math.ceil(maxVal / step) * step;
     let count = Math.round((end - start) / step) + 1;
@@ -2842,6 +2943,9 @@ function buildYAxisTicks(bounds, chart) {{
 }}
 
 function formatTickValue(value, chart, step) {{
+  if (chart.id?.startsWith('adam_') && Math.abs(value) > 0 && (Math.abs(value) < .001 || Math.abs(value) >= 1e5)) {{
+    return value.toExponential(1);
+  }}
   if (chart.y_tick_integer || chart.y_tick_nice_integer) {{
     return Math.round(value).toString();
   }}
@@ -2894,6 +2998,8 @@ function computeBounds(chart) {{
   }});
 
   if (!hasData) return null;
+  if (finite(chart.x_min_fixed)) xMin = chart.x_min_fixed;
+  if (finite(chart.x_max_fixed)) xMax = chart.x_max_fixed;
   if (Math.abs(yMax - yMin) < 1e-12) {{
     const pad = Math.abs(yMax || 1) * 0.05 + 1e-6;
     yMin -= pad;
@@ -2967,7 +3073,7 @@ function drawChart(canvas, chart) {{
 
   const markers = reduceMarkers(chart.markers, 12);
   ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = '#cbd5e1';
+  ctx.strokeStyle = chart.marker_color || '#cbd5e1';
   markers.forEach((marker) => {{
     if (!finite(marker.x)) return;
     const t = (marker.x - bounds.xMin) / (bounds.xMax - bounds.xMin);
@@ -2996,6 +3102,7 @@ function drawChart(canvas, chart) {{
     for (let i = 0; i < n; i += 1) {{
       const x = xVals[i];
       const y = yVals[i];
+      if (series.points_only) break;
       if (!finite(x) || !finite(y)) {{
         moved = false;
         continue;
@@ -3009,18 +3116,28 @@ function drawChart(canvas, chart) {{
         ctx.lineTo(px, py);
       }}
     }}
+    if (series.dashed) ctx.setLineDash([5, 4]);
     ctx.stroke();
+    ctx.setLineDash([]);
     for (let i = 0; i < n; i += 1) {{
       if (!finite(xVals[i]) || !finite(yVals[i])) continue;
       const before = i > 0 && finite(xVals[i - 1]) && finite(yVals[i - 1]);
       const after = i + 1 < n && finite(xVals[i + 1]) && finite(yVals[i + 1]);
-      if (before || after) continue;
+      if (!series.points_only && (before || after)) continue;
       const px = margin.left + ((xVals[i] - bounds.xMin) / (bounds.xMax - bounds.xMin)) * chartW;
       const py = margin.top + chartH - ((yVals[i] - yAxis.min) / yRange) * chartH;
       ctx.fillStyle = series.color || '#2563eb';
       ctx.beginPath();
-      ctx.arc(px, py, 2.5, 0, 2 * Math.PI);
-      ctx.fill();
+      if (series.symbol === 'cross') {{
+        ctx.moveTo(px - 3, py + 4); ctx.lineTo(px + 3, py + 10);
+        ctx.moveTo(px + 3, py + 4); ctx.lineTo(px - 3, py + 10);
+        ctx.stroke();
+      }} else if (series.symbol === 'square') {{
+        ctx.fillRect(px - 3, py - 3, 6, 6);
+      }} else {{
+        ctx.arc(px, py, series.radius || 2.5, 0, 2 * Math.PI);
+        ctx.fill();
+      }}
     }}
   }});
 
@@ -3059,6 +3176,43 @@ function drawChart(canvas, chart) {{
       ctx.fillText(name, entry.x + 14, entry.y);
     }});
   }}
+  canvas.dataX = (event) => {{
+    const rect = canvas.getBoundingClientRect();
+    const local = (event.clientX - rect.left) * width / rect.width;
+    return bounds.xMin + (local - margin.left) / chartW * (bounds.xMax - bounds.xMin);
+  }};
+}}
+
+function addAdamReadout(canvas, card, chart) {{
+  const out = document.createElement('output');
+  card.appendChild(out);
+  canvas.tabIndex = 0;
+  canvas.setAttribute('aria-label', chart.title + '。左右キーでepochを確認');
+  const epochs = [...new Set(chart.series.flatMap(s => s.x || chart.x))].sort((a, b) => a - b);
+  let index = 0;
+  const show = (i) => {{
+    index = Math.max(0, Math.min(epochs.length - 1, i));
+    const epoch = epochs[index];
+    const values = chart.series.map(s => {{
+      const value = s.y[(s.x || chart.x).indexOf(epoch)];
+      if (!finite(value)) return '';
+      return s.points_only ? '発動あり' : s.name + ' ' + Number(value.toPrecision(5));
+    }}).filter(Boolean);
+    out.textContent = ['epoch ' + epoch, ...values].join('　');
+  }};
+  const pick = event => {{
+    if (!canvas.dataX) return;
+    const x = canvas.dataX(event);
+    show(epochs.reduce((best, e, i) => Math.abs(e - x) < Math.abs(epochs[best] - x) ? i : best, 0));
+  }};
+  canvas.addEventListener('pointermove', pick);
+  canvas.addEventListener('pointerdown', pick);
+  canvas.addEventListener('keydown', event => {{
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    show(index + (event.key === 'ArrowLeft' ? -1 : 1));
+  }});
+  show(0);
 }}
 
 function appendSeriesLegend(parent, chart) {{
@@ -3078,12 +3232,16 @@ function appendSeriesLegend(parent, chart) {{
     const startVal = finite(row.start_density) ? Number(row.start_density).toFixed(4) : '-';
     const endVal = finite(row.end_density) ? Number(row.end_density).toFixed(4) : '-';
     const deltaVal = finite(row.delta_density) ? Number(row.delta_density).toFixed(4) : '-';
-    el.innerHTML =
-      `<div class="series-chip" style="background:${{row.color || '#2563eb'}};"></div>` +
-      `<div>${{row.name || '-'}}</div>` +
-      `<div class="num">${{startVal}}</div>` +
-      `<div class="num">${{endVal}}</div>` +
-      `<div class="num">${{deltaVal}}</div>`;
+    const chip = document.createElement('div');
+    chip.className = 'series-chip';
+    chip.style.backgroundColor = row.color || '#2563eb';
+    el.appendChild(chip);
+    for (const [i, value] of [row.name || '-', startVal, endVal, deltaVal].entries()) {{
+      const cell = document.createElement('div');
+      if (i > 0) cell.className = 'num';
+      cell.textContent = value;
+      el.appendChild(cell);
+    }}
     wrap.appendChild(el);
   }});
   parent.appendChild(wrap);
@@ -3134,6 +3292,7 @@ function mountCharts(containerId, charts) {{
       const canvas = document.createElement('canvas');
       canvas.className = 'chart-canvas';
       card.appendChild(canvas);
+      if (containerId.startsWith('charts-adam_')) addAdamReadout(canvas, card, chart);
       appendSeriesLegend(card, chart);
       states.push({{ canvas, chart }});
     }}
@@ -3161,6 +3320,7 @@ function mountCharts(containerId, charts) {{
 
 Object.entries(reportData.charts || {{}}).forEach(([section, charts]) => mountCharts(`charts-${{section}}`, charts));
 
+{adam_script}
 </script>
 </body>
 </html>
@@ -3213,17 +3373,19 @@ def setup_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def main(argv=None, *, exclusive=False, run_paths=None) -> None:
     parser = setup_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    paths = resolve_paths(args)
-    grad_log_path = paths["grad_log"]
-    dq_log_path = paths["dq_log"]
-    dq_auto_log_path = paths["dq_auto_log"]
-    rank_log_path = paths["rank_log"]
-    group_loss_step_log_path = paths["group_loss_step_log"]
-    group_loss_epoch_log_path = paths["group_loss_epoch_log"]
+    automatic = run_paths is not None
+    exclusive = exclusive or automatic
+    paths = run_paths if automatic else resolve_paths(args)
+    grad_log_path = paths.get("grad_log")
+    dq_log_path = paths.get("dq_log")
+    dq_auto_log_path = paths.get("dq_auto_log")
+    rank_log_path = paths.get("rank_log")
+    group_loss_step_log_path = paths.get("group_loss_step_log")
+    group_loss_epoch_log_path = paths.get("group_loss_epoch_log")
     model_path = paths["model"]
 
     if grad_log_path and not os.path.exists(grad_log_path):
@@ -3239,12 +3401,19 @@ def main() -> None:
     if group_loss_epoch_log_path and not os.path.exists(group_loss_epoch_log_path):
         group_loss_epoch_log_path = None
 
-    if not any([grad_log_path, dq_log_path, dq_auto_log_path, rank_log_path, group_loss_step_log_path, group_loss_epoch_log_path]):
+    adam = read_adam_data(args.input_dir, args.base_name, run_paths=run_paths)
+    has_metrics = any((grad_log_path, dq_log_path, dq_auto_log_path, rank_log_path, group_loss_step_log_path,
+                       group_loss_epoch_log_path, adam.get("adam_bound"), adam.get("adam_adjustment")))
+    if not automatic and not has_metrics and "opportunity_summary" not in adam:
         raise FileNotFoundError(
-            f"入力ログが見つかりません: {args.input_dir} (gradient_logs+/dq_delta_logs+/dq_delta_auto+/rank_logs+/group_loss_logs+/group_loss_epoch+)"
+            f"入力ログが見つかりません: {args.input_dir} (gradient_logs+/dq_delta_logs+/dq_delta_auto+/rank_logs+/"
+            "group_loss_logs+/group_loss_epoch+/adam_bound+/adam_adjustment+/opportunity+)"
         )
 
-    training_settings = load_training_settings(args.input_dir, args.base_name, model_path, args.training_settings)
+    training_settings = load_training_settings(
+        args.input_dir, args.base_name, model_path,
+        paths.get("training_settings") if automatic else args.training_settings, discover_records=not automatic,
+    )
     grad_data = parse_grad_log(grad_log_path, args.loss_ma_window) if grad_log_path else None
     dq_data = parse_dq_logs(dq_log_path, dq_auto_log_path, grad_data, training_settings) if (dq_log_path or dq_auto_log_path) else None
     rank_module_param_counts = None
@@ -3284,7 +3453,9 @@ def main() -> None:
     diagnostics = build_diagnostics(grad_data, dq_data, rank_data, lora_data)
     charts = build_chart_payload(grad_data, dq_data, rank_data, group_loss_data, lora_trend_data)
 
+    charts.update(_adam_charts(adam))
     report = {
+        **adam,
         "base_name": args.base_name,
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "training_settings": training_settings,
@@ -3299,16 +3470,20 @@ def main() -> None:
         "diagnostics": diagnostics,
         "charts": charts,
     }
+    if not has_metrics:
+        # A checkpoint alone cannot establish that the training trajectory was healthy.
+        diagnostics.update(score=None, overall_status="学習推移は未計測", overall_class="info")
+        report["log_notice"] = "推移を表示できる学習ログがありません。取得できた設定と重みの解析結果を表示します。"
 
     output_dir = args.output_dir if args.output_dir else os.path.join(args.input_dir, "diagnostic_report")
     os.makedirs(output_dir, exist_ok=True)
     html_path = args.output_html or os.path.join(output_dir, f"{args.base_name}_diagnostic.html")
     json_path = args.output_json or os.path.join(output_dir, f"{args.base_name}_diagnostic.json")
 
-    with open(json_path, "w", encoding="utf-8") as fp:
+    with open(json_path, "x" if exclusive else "w", encoding="utf-8") as fp:
         json.dump(sanitize_json(report), fp, ensure_ascii=False, indent=2)
     html = build_html(report)
-    with open(html_path, "w", encoding="utf-8") as fp:
+    with open(html_path, "x" if exclusive else "w", encoding="utf-8") as fp:
         fp.write(html)
 
     print(f"JSON saved: {json_path}")

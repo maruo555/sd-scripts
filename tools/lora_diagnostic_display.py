@@ -213,6 +213,106 @@ def dq_context(data):
     return content
 
 
+def _adam_share_summary(groups):
+    rows = []
+    for group in groups:
+        if not group["measured"]:
+            continue
+        limit = group["share_limit"]
+        mode = "設定混在" if group["mixed_limits"] else ("観測のみ" if limit is None else f"{100 * limit:g}%")
+        peak = group["share_peak"]
+        rows.append([text(group["scope"].upper()), mode, f'{group["measured"]:,}', f'{group["eligible"]:,}',
+                     "—" if peak is None else f"{peak:.4f}%",
+                     "—" if mode == "観測のみ" else f'{group["interventions"]:,}'])
+    if not rows:
+        return "<p class='sub'>勾配の占有率は未計測です。</p>"
+    return (
+        "<h3>1回の勾配が二乗履歴に占める割合</h3>"
+        "<p class='sub'>各TEの対象全体で測ります。最初の16更新と、過去の二乗履歴がない回は分布から除外します。"
+        "学習率がゼロでもAdamが履歴を更新した回は含みます。観測のみのときも同じ条件で集計します。</p>"
+        + table(["対象", "上限", "計測回数", "判定対象", "判定前の最大", "発動回数"], rows, range(2, 6))
+        + "<div id='charts-adam_share' class='chart-grid'></div>"
+        + """<div id="adam-detail" class="chart-card">
+          <div class="adam-controls">
+            <b>提示ごとの内訳</b>
+            <label>対象 <select id="adam-scope"></select></label>
+            <label>epoch <select id="adam-epoch"></select></label>
+            <button type="button" id="adam-peak">全期間の最大へ</button>
+          </div>
+          <p class="sub" id="adam-description"></p>
+          <canvas class="chart-canvas" id="adam-points" tabindex="0"
+            aria-label="各提示の占有率。左右キーで前後の提示を確認"></canvas>
+          <output id="adam-reading" aria-live="polite"></output>
+          <p class="sub">横軸は通算の提示番号、縦軸は占有率（%）です。点に触れるか左右キーで値を読めます。
+          上位の提示を選ぶと、その位置に移ります。見送りの印は画像別ログで確認できた回だけに付きます。</p>
+          <div id="adam-window" hidden>
+            <div class="adam-controls">
+              <b>選んだ提示の前後で重みはどう動いたか</b>
+              <button type="button" id="adam-largest">このepochの最大倍率へ</button>
+              <button type="button" id="adam-most">このepochで継続補助の変更数が最多の提示へ</button>
+            </div>
+            <p class="sub">点線の左が最大10提示、右が最大20提示です。縦軸は延べ要素数です。
+            継続補助の継続分は変化した要素の内数です。線の切れ目は未計測または見送りです。</p>
+            <canvas class="chart-canvas" id="adam-nearby" tabindex="0"
+              aria-label="上限を超える提案と継続補助。左右キーで前後の提示を確認"></canvas>
+            <output id="adam-nearby-value" aria-live="polite"></output>
+          </div>
+          <div class="table-scroll wide-table"><table><thead><tr><th>上位と発動</th><th>提示</th><th>Adam呼出</th>
+          <th>判定前</th><th>適用後</th><th>勾配倍率</th></tr></thead><tbody id="adam-events"></tbody></table></div>
+        </div>"""
+    )
+
+
+def render_adam_bound(data, adjustment=None):
+    if not data and not adjustment:
+        return ""
+    data = data or dict(status="disabled", groups=[], omitted=0)
+    def count(value):
+        return f"{value:,}" if value is not None else "—"
+
+    body = ""
+    if data["status"] != "complete" or data["omitted"]:
+        body += f"<p>記録の状態 {text(data['status'])}、集計から除外した行数 {text(data['omitted'])}。</p>"
+    rows = []
+    for group in data["groups"]:
+        rows.append([text(group["scope"].upper()), "補正" if group["mode"] == "te" else "観測のみ",
+                     f"{group['numel']:,}", f"{group['over_count']:,}", f"{group['over_ppm']:.3f}",
+                     text(group["max_streak"]), text(group["max_same_direction"]),
+                     count(group.get("prior_m_only_codes")), number(group.get("max_ratio"))])
+    if rows:
+        body += table(["対象", "動作", "延べ要素数", "上限超過", "超過数 / 100万要素", "最長連続", "同方向の最長連続",
+                       "直前にmだけ残存", "最大倍率"], rows, range(2, 9))
+        body += ("<p class='sub'>正の学習率で更新した8bit状態の要素について、補正前の超過を集計します。"
+                 "「直前にmだけ残存」は超過のうち、直前に一次履歴だけが非ゼロだった件数です。"
+                 "観測のみの場合は重みを補正しません。各グラフの横軸はepochです。</p>"
+                 "<div id='charts-adam_bound' class='chart-grid'></div>")
+    else:
+        body += "<p>集計できるテキストエンコーダーの更新記録はありません。</p>"
+    if not adjustment:
+        body += "<p class='sub'>継続補助の適用後と勾配の占有率は未計測です。上限の記録だけでは復元できません。</p>"
+    else:
+        if adjustment["status"] != "complete" or adjustment["omitted"]:
+            body += (f"<p>補助記録の状態 {text(adjustment['status'])}、"
+                     f"集計から除外した行数 {text(adjustment['omitted'])}。</p>")
+        support = []
+        for group in adjustment["groups"]:
+            if not group["positive_numel"]:
+                continue
+            distance = group.get("distance_pct")
+            support.append([text(group["scope"].upper()), "有効" if "support_changed" in group else "なし",
+                            count(group.get("support_changed")), count(group.get("support_continued")),
+                            text(group["applied_same_direction"]), "—" if distance is None else f"{distance:.4f}%"])
+        if support:
+            body += ("<h3>継続補助と適用後の移動</h3>"
+                     "<p class='sub'>正の学習率で、上限だけを適用した重みから変わった延べ要素数です。"
+                     "継続分は今回の提案が上限内だった要素です。相対距離は継続補助による差のL2ノルムを最終移動のL2ノルムで割った値です。"
+                     "同方向の連続は要素ごとに数え、epochをまたぎます。適用後は重み減衰分を除き上限の99.9%以上の移動を数えます。</p>")
+            body += table(["対象", "継続補助", "変化した要素", "うち継続分", "適用後の同方向最長", "相対距離"], support, range(2, 6))
+            body += "<div id='charts-adam_support' class='chart-grid'></div>"
+        body += _adam_share_summary(adjustment["groups"])
+    return panel("AdamW8bitFast の更新上限", body, "adam_bound")
+
+
 def render_body(report, notes, heatmaps=""):
     """Render visible sections, leaving numerical diagnostics and raw JSON intact."""
     diagnostics = report.get("diagnostics") or {}
@@ -221,6 +321,14 @@ def render_body(report, notes, heatmaps=""):
     dec = lambda value: f"{value:.4f}"
     score = diagnostics.get("score")
     body = f"<h1>LoRA Diagnostic Report</h1><p class='sub'>{text(report.get('base_name', '—'))} / {text(report.get('generated_at', '—'))}</p>"
+    if report.get("log_notice"):
+        body += f"<p class='panel' role='status'>{text(report['log_notice'])}</p>"
+    if "opportunity_summary" in report:
+        counts = report["opportunity_summary"]
+        body += "<section class='panel'><h2>画像別ログの集計</h2>"
+        body += table(["更新処理を呼び出した回数", "Guardianの見送り", "AMPの見送り"],
+                      [[text(counts[key]) for key in ("optimizer_step", "guardian_skip", "amp_skip")]], (0, 1, 2))
+        body += "</section>"
     overall = f"<div class='overall'>総合診断：<span class='score {text(diagnostics.get('overall_class', 'info'))}'>"
     overall += text(diagnostics.get("overall_status", "情報不足"))
     overall += f"（{text(score)}点）" if score is not None else ""
@@ -252,6 +360,7 @@ def render_body(report, notes, heatmaps=""):
     body += f"<section class='panel'>{overall}</section>"
 
     body += render_settings(report.get("training_settings"))
+    body += render_adam_bound(report.get("adam_bound"), report.get("adam_adjustment"))
 
     errors = [report.get(k) for k in ("lora_error", "lora_trend_error") if report.get(k)]
     if errors:
@@ -304,7 +413,7 @@ def render_body(report, notes, heatmaps=""):
         return panel(SECTION_NAMES.get(section, section.replace("_", " ").title()), content, f"section-{section}")
 
     for section in (report.get("charts") or {}):
-        if section != "lora_trend":
+        if section not in ("lora_trend", "adam_bound", "adam_support", "adam_share"):
             body += chart_panel(section)
     if "rank" not in (report.get("charts") or {}) and heatmaps:
         body += chart_panel("rank")
@@ -350,7 +459,11 @@ def render_body(report, notes, heatmaps=""):
         ("group_loss", "Group Loss epoch", "epoch_path"), ("lora", "LoRA", "path"),
         ("lora_trend", "LoRA epoch推移", "model_path"),
     ]
-    extra_sections = [k for k in (report.get("charts") or {}) if k not in {"grad", "dq", "rank", "group_loss", "lora_trend"}]
+    for key, title in (("adam_bound", "Adam 上限"), ("adam_adjustment", "Adam 継続補助・占有率")):
+        if report.get(key):
+            source_specs.append((key, title, "path"))
+    extra_sections = [k for k in (report.get("charts") or {})
+                      if k not in {"grad", "dq", "rank", "group_loss", "lora_trend", "adam_bound", "adam_support", "adam_share"}]
     source_specs += [(k, SECTION_NAMES.get(k, k.replace("_", " ").title()), "path") for k in extra_sections]
     for key, label, field in source_specs:
         data = report.get(key) or {}

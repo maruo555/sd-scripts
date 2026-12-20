@@ -38,6 +38,112 @@ def test_cli_default_off_and_independent():
             assert args.adam_update_bound == "off"
 
 
+def test_te_preset_matches_explicit_flags_and_does_not_select_unet():
+    preset = options("--adam_te_preset", "standard")
+    direct = options("--adam_update_bound", "te", "--adam_variance_support", "te",
+                     "--adam_te1_share_limit", ".98", "--adam_te2_share_limit", ".93",
+                     "--opportunity_log", "--adam_update_bound_log")
+    for args in (preset, direct):
+        assert controls.enabled(args)
+        controls.validate(args, NS(datasets=[dataset(0)]))
+        assert args.adam_unet_state_fp32 == "off" and not args.report_after_training
+    assert {k: v for k, v in vars(preset).items() if k != "adam_te_preset"} == {
+        k: v for k, v in vars(direct).items() if k != "adam_te_preset"
+    }
+    customized = options("--no-opportunity_log", "--adam_te2_share_limit", ".97",
+                         "--adam_te_preset", "standard", "--no-adam_update_bound_log",
+                         "--adam_unet_state_fp32", "kv_up", "--adam_variance_support", "te2")
+    assert controls.enabled(customized)
+    controls.validate(customized, NS(datasets=[]))
+    assert not customized.opportunity_log and not customized.adam_update_bound_log
+    meta = {}
+    controls.update_metadata(customized, meta)
+    assert meta == dict(ss_adam_te_preset="standard", ss_adam_update_bound="te", ss_adam_variance_support="te2",
+                        ss_adam_te1_share_limit="0.98", ss_adam_te2_share_limit="0.97", ss_adam_unet_state_fp32="kv_up")
+
+
+def test_kv_up_independent_of_te_and_report():
+    args = options("--adam_unet_state_fp32", "kv_up")
+    assert controls.enabled(args)
+    args.network_train_unet_only = True
+    controls.validate(args, NS(datasets=[]))
+    assert args.adam_update_bound == "off" and not args.opportunity_log and not args.adam_update_bound_log
+    for key, value in (("network_train_text_encoder_only", True), ("optimizer_type", "AdamWBnb"), ("resume", "path")):
+        disabled = options("--adam_unet_state_fp32", "kv_up")
+        setattr(disabled, key, value)
+        with pytest.raises(ValueError, match="adam_unet_state_fp32"):
+            controls.validate(disabled, NS())
+    assert not controls.enabled(options("--report_after_training"))
+
+
+@pytest.mark.parametrize("key,value", [
+    ("adam_te_preset", "other"), ("adam_unet_state_fp32", "all"), ("adam_variance_support", "no"),
+    ("adam_te1_share_limit", 0), ("adam_te2_share_limit", 1), ("adam_te1_share_limit", "0.9"),
+    ("adam_te1_share_limit", float("nan")), ("report_after_training", "true"),
+])
+def test_bad_preset_config(key, value):
+    args = options("--adam_te_preset", "standard")
+    setattr(args, key, value)
+    with pytest.raises(ValueError, match=key):
+        controls.enabled(args)
+
+
+@pytest.mark.parametrize("flags", [
+    ["--adam_variance_support", "te1"], ["--adam_te2_share_limit", ".93"],
+    ["--adam_te_preset", "standard", "--adam_update_bound", "off"],
+])
+def test_auxiliary_features_need_bound(flags):
+    with pytest.raises(ValueError, match="adam_update_bound te"):
+        controls.enabled(options(*flags))
+
+
+def test_shared_output_adjustment_conflict_preserves_existing_files(tmp_path):
+    args = options("--adam_te_preset", "standard")
+    args.output_dir = tmp_path
+    existing = tmp_path / "adam_adjustment+sample.csv"
+    existing.write_text("previous", encoding="utf-8")
+    with pytest.raises(FileExistsError, match="output_name"):
+        controls.StepControls(args, NS(num_processes=1, gradient_accumulation_steps=1), None, None, None, "sample")
+    assert list(tmp_path.iterdir()) == [existing]
+    assert existing.read_text(encoding="utf-8") == "previous"
+
+
+def test_legacy_encoder_lists_and_wrapped_optimizer_with_kv_preset(tmp_path):
+    pytest.importorskip("bitsandbytes")
+    from library.adamw8bit_fast import AdamW8bitFast
+
+    args = options("--adam_te_preset", "standard", "--adam_unet_state_fp32", "kv_up")
+    args.output_dir = tmp_path
+    net = NS(unet_loras=[], _text_encoder_loras_by_encoder=[])
+    for target in ("attn2_to_k", "attn2_to_q"):
+        layer = torch.nn.Module()
+        layer.lora_name = "lora_unet_middle_block_1_" + target
+        layer.lora_up = torch.nn.Linear(4, 1024, bias=False)
+        net.unet_loras.append(layer)
+    te1, te2 = (torch.nn.Linear(4, 1024, bias=False) for _ in range(2))
+    net._text_encoder_loras_by_encoder = [[te1], [te2]]
+    params = [te1.weight, te2.weight, *(m.lora_up.weight for m in net.unet_loras)]
+    raw = AdamW8bitFast([dict(params=[p]) for p in params])
+    wrapped = NS(optimizer=raw, param_groups=raw.param_groups)
+    accelerator = NS(num_processes=1, gradient_accumulation_steps=1, unwrap_model=lambda x: x)
+    cpu = torch.get_rng_state()
+    py = random.getstate()
+    worker = controls.StepControls(args, accelerator, net, wrapped, NS(datasets=[dataset(0)]), "run")
+    assert torch.equal(cpu, torch.get_rng_state()) and py == random.getstate()
+    assert worker.bound is raw.adam_update_bound
+    assert worker.bound.support_te1 and worker.bound.support_te2
+    assert {k: g.limit for k, g in worker.bound.share_limits.items()} == {"te1": .98, "te2": .93}
+    assert [raw.get_config(i, 0, g)["optim_bits"] for i, g in enumerate(raw.param_groups)] == [8, 8, 32, 8]
+    assert worker.settings["unet_kv_up"] == dict(promoted=1, already_fp32=0, elements=4096)
+    assert worker.groups == dict(te1=[0], te2=[1], unet=[2, 3])
+    assert not raw.state
+    worker.close()
+    assert worker.report_paths() == {
+        key: tmp_path / f"{key}+run.csv" for key in ("adam_adjustment", "adam_bound", "opportunity")
+    }
+    assert {p.name for p in tmp_path.iterdir()} == {f"{n}+run.csv" for n in ("adam_adjustment", "adam_bound", "opportunity")}
+
+
 @pytest.mark.parametrize("key,value", [
     ("gradient_accumulation_steps", 2), ("cache_text_encoder_outputs_to_disk", True),
     ("resume", "a"), ("initial_step", 2), ("deepspeed", True), ("optimizer_type", "AdamW"),
@@ -69,6 +175,7 @@ def test_nested_subset_identity_actual_calls_and_rates(tmp_path):
         opt.param_groups[1]["lr"] = (i + 1) / 100
         c.finish(1, i + 1, guard, amp)
     c.flush()
+    assert c.report_paths() == {"opportunity": tmp_path / "opportunity+test.csv"}
     with (tmp_path / "opportunity+test.csv").open(encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f))
     assert [r["outcome"] for r in rows] == ["optimizer_step", "guardian_skip", "amp_skip", "optimizer_step"]

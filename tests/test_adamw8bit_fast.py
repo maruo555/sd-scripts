@@ -63,6 +63,24 @@ def test_cpu_parameters_use_stock_bitsandbytes_step_and_log_once(monkeypatch, ca
     assert f"bitsandbytes {bnb.__version__}" in messages[0]
 
 
+@pytest.mark.parametrize("version,late", [
+    ("0.48.2", True), ("0.50.2", True), ("0.50.2.post1", True),
+    ("0.51.0", False), ("0.51.0+cu130", False), ("0.51.1", False),
+])
+def test_cuda_decay_order_for_bound(monkeypatch, version, late):
+    monkeypatch.setattr("library.adamw8bit_fast.BITSANDBYTES_VERSION", version)
+    opt = AdamW8bitFast([torch.nn.Parameter(torch.ones(2))])
+    assert opt.decay_after_update is late
+
+
+def test_unknown_version_does_not_guess_the_order_or_block_plain_optimizer(monkeypatch):
+    monkeypatch.setattr("library.adamw8bit_fast.BITSANDBYTES_VERSION", "unknown")
+    opt = AdamW8bitFast([torch.nn.Parameter(torch.ones(2))])
+    opt.step()
+    with pytest.raises(ValueError, match="decay order"):
+        _ = opt.decay_after_update
+
+
 def test_optimizer_selection_accepts_adamw8bit_fast():
     from library.train_util import get_optimizer
 
@@ -114,6 +132,8 @@ def test_fast_step_matches_stock_parameters_and_all_states(dtype, optimizer_opti
     }
     stock = bnb.optim.AdamW8bit(stock_groups, **kwargs)
     fast = AdamW8bitFast(fast_groups, **kwargs)
+    assert fast.adam_update_bound is None
+    assert fast._fp32_state_ids is None
 
     for step in range(7):
         for index, (stock_param, fast_param) in enumerate(zip(stock_params, fast_params)):
@@ -131,7 +151,11 @@ def test_fast_step_matches_stock_parameters_and_all_states(dtype, optimizer_opti
             fast_param.grad = grad.clone()
 
         stock.step()
+        cpu_rng = torch.get_rng_state()
+        cuda_rng = torch.cuda.get_rng_state()
         fast.step()
+        assert torch.equal(cpu_rng, torch.get_rng_state())
+        assert torch.equal(cuda_rng, torch.cuda.get_rng_state())
 
     for stock_param, fast_param in zip(stock_params, fast_params):
         assert torch.equal(stock_param, fast_param)
