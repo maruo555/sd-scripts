@@ -8,6 +8,16 @@
 
 CUDAやQtなど、実行環境に依存するケースがあります。実行結果の `skipped` は個別に確認してください。CSVの列順、旧項目の保持・復元・廃止を照合する期待値は [csv-contract.json](fixtures/csv-contract.json) にあります。採点用サンプルの選び方は [promote-bank.json](fixtures/promote-bank.json) の合成ケースで照合します。
 
+<a id="dq-rank4"></a>
+
+## rank 4のTriton量子化
+
+```powershell
+.\venv\Scripts\python.exe -m pytest -q -rs tests/migration/test_dq_rank4.py tests/migration/test_dq_triton.py tests/migration/test_config.py
+```
+
+[対応環境](../../docs/maruo_training_features_ja.md#triton-rank4)では、6種類のカーネルで対象の全形状を通し、従来処理と出力・入力勾配・LoRAの両重みの勾配・CPUとCUDAの乱数状態をビット単位で比較します。統計取得や初回検査の失敗、起動エラーの際に従来処理へ戻ることも確認します。対応外の環境でGPU試験がスキップされた場合は、出力や勾配の一致は未確認です。
+
 ## 診断比較画面のブラウザ試験
 
 Node.jsからPlaywrightとChromiumを使用します。別途インストールしたブラウザを使う場合は `LORA_VIEWER_BROWSER` に実行ファイルのパスを指定してください。レポート2件の読込、条件別の表示、HTMLの保存と再読込を試験します。

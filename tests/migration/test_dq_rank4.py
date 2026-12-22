@@ -44,6 +44,22 @@ def test_mixed_ranks_and_no_triton_or_opt_out(monkeypatch):
     assert all(not hasattr(m.delta_quantizer, "rank4_forward") for m in modules)
 
 
+@pytest.mark.parametrize("attribute,shape", [("multiplier", (640,)), ("multiplier", ()), ("scale", ())])
+def test_tensor_factors_preserve_broadcast_and_gradients(monkeypatch, attribute, shape):
+    m = adapter(4, "cpu")
+    factor = torch.ones(shape, requires_grad=True)
+    setattr(m, attribute, factor)
+    monkeypatch.setattr(dq_rank4, "supported_build", lambda: True)
+    configure([m]).begin_attempt(0)
+
+    def unexpected(*args):
+        pytest.fail("Tensor factors must keep the original graph")
+
+    m.delta_quantizer.rank4_forward = unexpected
+    result = m(torch.ones(1, 77, 12))
+    assert torch.autograd.grad(result.sum(), factor)[0].shape == shape
+
+
 def run(m, x, grad, dtype=torch.float16):
     torch.manual_seed(837)
     with torch.autocast("cuda", dtype):
@@ -65,7 +81,9 @@ cuda = pytest.mark.skipif(
 
 
 @cuda
-@pytest.mark.parametrize("rows,channels", [(77, 640), (77, 5120), (484, 1280), (468, 10240), (1920, 640), (2016, 5120)])
+@pytest.mark.parametrize(
+    "rows,channels", [(rows, c) for rows, channels in dq_rank4._LAYOUTS.items() for c in channels]
+)
 def test_six_variants_match_dropout_output_backward_and_rng(rows, channels):
     m = adapter(4, "cuda", channels)
     x = torch.randn((1, rows, 12), device="cuda", requires_grad=True)

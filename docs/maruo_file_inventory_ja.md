@@ -5,11 +5,11 @@
 | 本家からの差分 | 現在の件数 |
 |---|---:|
 | 変更した本家ソース／日本語README／Git・校正設定 | 12件／1件／2件 |
-| 追加した実行用ソース・画面 | 75件 |
-| 追加したテスト・検証コード | 62件 |
+| 追加した実行用ソース・画面 | 80件 |
+| 追加したテスト・検証コード | 64件 |
 | 追加した文書（本一覧・テスト手順を含む） | 8件 |
 | 追加したテスト用固定データ・依存環境・ライセンス | 6件 |
-| **合計** | **166件** |
+| **合計** | **173件** |
 
 - [変更した本家ファイル](#upstream-changes)
 - [追加した実行用ソース・画面](#runtime-files)
@@ -45,7 +45,7 @@
 
 ### 実行用ソース・画面の内訳
 
-学習・生成・診断・研究台帳で実行または読み込む75件。Python 70件、Windowsの起動バッチ1件、画面・テンプレートのHTML 3件、診断用JavaScript 1件。
+学習・生成・診断・研究台帳で実行または読み込む80件。Python 73件、Windowsの起動バッチ1件、画面・テンプレートのHTML 4件、診断用JavaScript 2件。
 
 ### 学習設定・更新の制御・LoRA平均（16件）
 
@@ -68,7 +68,7 @@
 | [library/group_loss.py](../library/group_loss.py) | 実際のsubsetに対応するグループ別lossを観測する。 |
 | [library/lora_rank_stats.py](../library/lora_rank_stats.py) | 更新後のLoRA重みから実効rankを測る。 |
 
-### DQの量子化・倍率・Triton（6件）
+### DQの量子化・倍率・Triton（8件）
 
 | ファイル | 役割 |
 |---|---|
@@ -77,6 +77,8 @@
 | [library/dq_training.py](../library/dq_training.py) | 学習試行ごとの量子化適用範囲・状態・観測を管理する。 |
 | [library/dq_auto.py](../library/dq_auto.py) | 観測したclip率とEMAから自動倍率を更新する。 |
 | [library/dq_triton.py](../library/dq_triton.py) | 乱数の整合を保ちながらTriton経路とfallbackを切り替える。 |
+| [library/dq_rank4.py](../library/dq_rank4.py) | rank 4の一括処理の適用条件と初回のビット一致を確認し、逆伝播と従来処理への切り替えを担う。 |
+| [library/dq_rank4_kernel.py](../library/dq_rank4_kernel.py) | rank 4のup射影からDQと本体への加算までを一括処理するTritonカーネル。 |
 | [library/triton_quant.py](../library/triton_quant.py) | 量子化と統計収集に使うTritonカーネル。 |
 
 ### run、重み、ログの保存（8件）
@@ -109,7 +111,7 @@
 | [tools/lora_report_views.py](../tools/lora_report_views.py) | 通常比較・blind比較のHTMLを描画する。 |
 | [lora_report_templates/blind_report_detailed.html](../lora_report_templates/blind_report_detailed.html) | blind採点と詳細CSV出力に使う画面テンプレート。 |
 
-### 診断・density・tokenizer（18件）
+### 診断・density・tokenizer（21件）
 
 | ファイル | 役割 |
 |---|---|
@@ -119,6 +121,7 @@
 | [tools/make_lora_diagnostic_report.py](../tools/make_lora_diagnostic_report.py) | runを選び、診断を生成するコマンドの入口。 |
 | [tools/lora_diagnostic_analysis.py](../tools/lora_diagnostic_analysis.py) | 9種類のCSVの診断集計をまとめる。 |
 | [tools/lora_diagnostic_adam.py](../tools/lora_diagnostic_adam.py) | TEの上限・継続補助・占有率をまとめる。 |
+| [tools/lora_diagnostic_inspection.py](../tools/lora_diagnostic_inspection.py) | 提示ごとの勾配とTEの占有率履歴を既存ログから集計する。 |
 | [tools/lora_diagnostic_dq.py](../tools/lora_diagnostic_dq.py) | scopeと倍率を考慮し、通常DQ・自動DQの観測を集計する。 |
 | [tools/lora_diagnostic_rank.py](../tools/lora_diagnostic_rank.py) | rankの集計とヒートマップ用の値を作る。 |
 | [tools/lora_diagnostic_numbers.py](../tools/lora_diagnostic_numbers.py) | 診断で共用する数値の変換、移動平均、欠測処理。 |
@@ -127,6 +130,8 @@
 | [tools/lora_report_publication.py](../tools/lora_report_publication.py) | 生成した診断JSON・HTMLの対応を検証して公開する。 |
 | [tools/lora_report_assets/diagnostic.html](../tools/lora_report_assets/diagnostic.html) | 診断レポートの表示テンプレート。 |
 | [tools/lora_report_assets/adam.js](../tools/lora_report_assets/adam.js) | 診断HTMLに埋め込む占有率の提示別グラフと操作。 |
+| [tools/lora_report_assets/inspection.html](../tools/lora_report_assets/inspection.html) | 勾配とTEの履歴を確認する診断欄のテンプレート。 |
+| [tools/lora_report_assets/inspection.js](../tools/lora_report_assets/inspection.js) | 診断欄のグラフと提示選択の操作。 |
 | [tools/lora_comparison.html](../tools/lora_comparison.html) | 複数のrunの診断をオフラインで比較する画面。 |
 | [tools/analyze_lora_density.py](../tools/analyze_lora_density.py) | LoRAの層・ブロック別densityを解析するコマンド。 |
 | [tools/lora_density_display.py](../tools/lora_density_display.py) | densityの解析結果をHTMLに表示する。 |
@@ -156,11 +161,11 @@
 
 ## 3. 追加したテスト・検証コード
 
-追加した検証コード62件の内訳は、pytest用56件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
+追加した検証コード64件の内訳は、pytest用58件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
 
 自動テストは合成入力や一時ファイルを使う。手動試験では、重みの読戻しにはSDXLモデルとLoRA、Guardianの更新順の確認にはモデルとデータセット、診断の再生成には完走したrunを実行者が指定する。小さなLoRAの更新比較には合成テンソルを使う。
 
-### 学習・optimizer・DQの回帰テスト（27件）
+### 学習・optimizer・DQの回帰テスト（28件）
 
 | ファイル | 役割 |
 |---|---|
@@ -174,6 +179,7 @@
 | [tests/migration/test_dq_auto.py](../tests/migration/test_dq_auto.py) | 自動mulの帯判定・EMA・warmup・次のforwardへの反映。 |
 | [tests/migration/test_dq_training.py](../tests/migration/test_dq_training.py) | 量子化対象、dropout、Guardian棄却・採点時の統計と乱数。 |
 | [tests/migration/test_dq_triton.py](../tests/migration/test_dq_triton.py) | Triton経路とfallback時の丸め・乱数・統計。 |
+| [tests/migration/test_dq_rank4.py](../tests/migration/test_dq_rank4.py) | rank 4の出力・勾配・乱数と、対象外の層や検査失敗時の切り替えを検証。 |
 | [tests/migration/test_grad_norm_guardian.py](../tests/migration/test_grad_norm_guardian.py) | Guardianの閾値、非有限値、勾配ノルムの計算。 |
 | [tests/migration/test_guardian_optimizer.py](../tests/migration/test_guardian_optimizer.py) | Guardian棄却とAMP overflowを区別し、更新順を検査。 |
 | [tests/migration/test_noise_order.py](../tests/migration/test_noise_order.py) | ノイズ抽選とTEの処理順、乱数列と保存情報の確認。 |
@@ -210,11 +216,12 @@
 | [tests/migration/test_run_discovery.py](../tests/migration/test_run_discovery.py) | 直下のrun検出、重複UUID・不正な索引・リンクの扱い。 |
 | [tests/migration/test_run_selection.py](../tests/migration/test_run_selection.py) | 同名runの選択、名前省略時の検索範囲。 |
 
-### 診断・生成比較・研究台帳の回帰テスト（17件）
+### 診断・生成比較・研究台帳の回帰テスト（18件）
 
 | ファイル | 役割 |
 |---|---|
 | [tests/migration/test_diagnostic_metrics.py](../tests/migration/test_diagnostic_metrics.py) | 診断用の集計単位、rank・group・promoteの欠測処理。 |
+| [tests/migration/test_diagnostic_inspection.py](../tests/migration/test_diagnostic_inspection.py) | 提示別の集計とTEの履歴、欠測時の診断表示を検証。 |
 | [tests/migration/test_diagnostic_publication.py](../tests/migration/test_diagnostic_publication.py) | 診断の途中失敗、正しいrunの自動選択・公開。 |
 | [tests/migration/test_diagnostic_rank_contract.py](../tests/migration/test_diagnostic_rank_contract.py) | 場所別mul割当とrank正規化に必要な入力。 |
 | [tests/migration/test_report_input_snapshot.py](../tests/migration/test_report_input_snapshot.py) | 診断中に設定や重みが差し替わった場合の検出。 |
