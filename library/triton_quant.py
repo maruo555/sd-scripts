@@ -41,9 +41,8 @@ def _warn_once(key: str, message: str) -> None:
 
 
 if _TRITON_AVAILABLE:
-    # Keep scale (A) and fake-quant (B) as separate kernels. A fused A+B
-    # shortcut was tested, but changed dq_delta logs/training behavior more
-    # than the separate-kernel path, so it is intentionally not implemented.
+    # Keep scale and fake-quant separate on the general path. This is also
+    # the reference for the guarded, training-only fusion in dq_rank4.py.
 
     @triton.jit
     def _scale_bits_channel_rms_kernel(

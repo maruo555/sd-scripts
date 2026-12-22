@@ -8,6 +8,26 @@
 
 CUDAやQtなど、実行環境に依存するケースがあります。実行結果の `skipped` は個別に確認してください。CSVの列順、旧項目の保持・復元・廃止を照合する期待値は [csv-contract.json](fixtures/csv-contract.json) にあります。採点用サンプルの選び方は [promote-bank.json](fixtures/promote-bank.json) の合成ケースで照合します。
 
+<a id="dq-rank4"></a>
+
+## rank 4のTriton量子化
+
+```powershell
+.\venv\Scripts\python.exe -m pytest -q -rs tests/migration/test_dq_rank4.py tests/migration/test_dq_triton.py tests/migration/test_config.py
+```
+
+[対応環境](../../docs/maruo_training_features_ja.md#triton-rank4)では、6種類のカーネルで対象の全形状を通し、従来処理と出力・入力勾配・LoRAの両重みの勾配・CPUとCUDAの乱数状態をビット単位で比較します。統計取得や初回検査の失敗、起動エラーの際に従来処理へ戻ることも確認します。対応外の環境でGPU試験がスキップされた場合は、出力や勾配の一致は未確認です。
+
+### PyTorch・Tritonの対応版を増やすとき
+
+初回の合成入力が一致しても、別の入力で差が出ることがあります。SM 12.0でTriton 3.8.0を試した際は、従来処理のRMSから求めたスケールが3.5.1と異なり、通常の初回検査を通過した形状でも不一致がありました。新環境内の比較だけでは、従来処理自体が変わったことを検出できません。
+
+1. 更新前の環境を残し、別環境に候補版を用意します。GPUのSM、PyTorchのCUDAサフィックス、Tritonの内部版と配布パッケージの版を記録します。可能なら一度に片方だけ変更します。
+2. 検証用コピーでのみ [dq_rank4.py](../../library/dq_rank4.py) の版指定を候補に合わせ、上記コマンドを実行します。GPU試験がスキップされていないこと、一括処理と従来のTriton処理が実際に動いたことを確認します。`test_reference_rounding_boundaries` は丸めの境目付近で集計の微差を検出する試験です。学習時の乱数は変更しません。
+3. 同じ重み・入力・倍率・丸め乱数を使い、更新前の従来処理、候補版の従来処理、候補版の一括処理を比較します。全形状、複数の倍率とdropoutマスクで、加算前後の値と勾配、乱数状態をビット単位で照合します。差があればup射影、FP16丸め、RMSスケール、確率丸め、STEの順に切り分けます。
+4. 実モデルでも演算順を固定し、複数の解像度で予測・loss・勾配と連続更新後の重みを照合します。統計取得と無効化の経路、初回検査の負荷と準備後の速度も確認します。差や未確認の経路が残る組み合わせは対象に加えません。
+5. 確認した組み合わせだけを許可し、[学習機能の解説](../../docs/maruo_training_features_ja.md#triton-rank4)と警告の表示を合わせます。Windows用の推奨導入版を変える場合は [依存ファイル](../../requirements-triton-windows.txt) も確認します。
+
 ## 診断比較画面のブラウザ試験
 
 Node.jsからPlaywrightとChromiumを使用します。別途インストールしたブラウザを使う場合は `LORA_VIEWER_BROWSER` に実行ファイルのパスを指定してください。レポート2件の読込、条件別の表示、HTMLの保存と再読込を試験します。

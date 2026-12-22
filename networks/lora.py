@@ -117,6 +117,21 @@ class LoRAModule(torch.nn.Module):
         else:
             scale = self.scale
 
+        # The optional DQ fast path starts here, after both dropout draws.
+        # None means no quantization draw was consumed. Keep the original path intact.
+        if self.training and self.lora_dim == 4 and self.delta_quantizer is not None:
+            rank4 = getattr(self.delta_quantizer, "rank4_forward", None)
+            # A tensor multiplier or scale may broadcast or need its own gradient.
+            if (
+                rank4 is not None
+                and isinstance(self.multiplier, (float, int))
+                and self.multiplier == 1.0
+                and isinstance(scale, (float, int))
+            ):
+                result = rank4(self.lora_up, lx, org_forwarded, scale)
+                if result is not None:
+                    return result
+
         lx = self.lora_up(lx)
 
         delta = lx * self.multiplier * scale

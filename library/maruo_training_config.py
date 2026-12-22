@@ -95,6 +95,9 @@ OPTIONS = {
     "dq_delta_range_mul_te2": Option(float, None, "TE2 range multiplier override"),
     "dq_delta_bits_sched": Option(str, None, "Comma-separated progress:bits schedule"),
     "dq_delta_use_triton": Option(bool, False, "Use eligible Triton quantization kernels"),
+    "dq_delta_triton_rank4": Option(
+        bool, True, "Allow verified rank-4 fusion with --dq_delta_use_triton (disable to use the original path)", negatable=True,
+    ),
     "dq_delta_triton_stats": Option(bool, False, "Use eligible fused Triton statistics"),
     "dq_delta_log": Option(bool, False, "Record delta statistics"),
     "dq_delta_log_every": Option(int, 100, "Delta statistics observation interval"),

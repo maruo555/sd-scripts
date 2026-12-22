@@ -19,6 +19,18 @@ def settings(parser, *argv):
     return config.resolve_training_config(parse_training_args(parser, ["--network_module", "networks.lora", *argv]))
 
 
+def test_rank4_switch_only_modifies_existing_triton_path(parser, tmp_path):
+    flags = ["--dq_delta_bits", "8", "--dq_delta_use_triton"]
+    default = settings(parser, *flags)
+    assert default.values["dq_delta_triton_rank4"]
+    old = settings(parser, *flags, "--no-dq_delta_triton_rank4")
+    assert not old.values["dq_delta_triton_rank4"]
+    assert default.training_features == old.training_features
+    path = config_file(tmp_path, {"training": {"dq_delta_triton_rank4": False}})
+    assert settings(parser, *flags, "--config_file", path).values == old.values
+    assert not settings(parser, "--dq_delta_triton_rank4").changes_training
+
+
 def test_opportunity_is_opt_in_and_observation_only(parser):
     assert not settings(parser).values["opportunity_log"]
     result = settings(parser, "--opportunity_log")

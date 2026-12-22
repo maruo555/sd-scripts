@@ -1,6 +1,7 @@
 """Per-run, per-attempt training state for SDXL LoRA delta quantization."""
 from dataclasses import dataclass
 from functools import partial
+import logging
 import math
 
 import torch
@@ -8,6 +9,9 @@ import torch
 from library.dq_auto import DQAutoController, update_ema
 from library.dq_mul_policy import MulPolicy, scope_includes
 from library.rounding_util import quantize_delta
+
+
+logger = logging.getLogger(__name__)
 
 
 def _parts(scope):
@@ -42,9 +46,7 @@ class DQTraining:
 
             self.triton_quantizer = quantize_delta_triton
         elif self.values["dq_delta_triton_stats"]:
-            import logging
-
-            logging.getLogger(__name__).warning("--dq_delta_triton_stats needs --dq_delta_use_triton; using Torch statistics")
+            logger.warning("--dq_delta_triton_stats needs --dq_delta_use_triton; using Torch statistics")
         self.fused_scopes = frozenset()
         self.packed_sinks = {}
         self.begin = self.values["dq_delta_begin"]
@@ -62,11 +64,31 @@ class DQTraining:
         self.common_mul = self.auto_controller.mul if self.auto_controller else policy.base
         self.log_scope = self.values["dq_delta_log_scope"]
         self.auto_scope = self.values["dq_delta_auto_scope"]
+        rank4_targets = []
         for module in modules:
             row = assignments[module.lora_name]
             if scope_includes(self.values["dq_delta_scope"], row["component"]):
                 part = "unet" if row["component"] == "unet" else "te"
-                module.delta_quantizer = partial(self._quantize, part, row["mul"] if fixed_overrides else None)
+                fixed_mul = row["mul"] if fixed_overrides else None
+                module.delta_quantizer = partial(self._quantize, part, fixed_mul)
+                if self.triton_quantizer is not None and getattr(module, "lora_dim", None) == 4:
+                    rank4_targets.append((module, fixed_mul))
+
+        if self.triton_quantizer is not None:
+            if not self.values["dq_delta_triton_rank4"]:
+                logger.info("DQ rank-4 fusion OFF by configuration. Using original DQ.")
+            elif not rank4_targets:
+                logger.info("DQ rank-4 fusion OFF: no rank-4 modules in DQ scope.")
+            else:
+                from library.dq_rank4 import Rank4DQ, supported_build, warn_unsupported_build
+
+                if supported_build():
+                    rank4 = Rank4DQ(self)
+                    for module, fixed_mul in rank4_targets:
+                        module.delta_quantizer.rank4_forward = partial(rank4, fixed_mul)
+                    logger.info("DQ rank-4 fusion: auto, %d candidate modules (checked on first use)", len(rank4_targets))
+                else:
+                    warn_unsupported_build()
 
         self.attempt = None
         self.progress = 0.0
