@@ -18,11 +18,31 @@ _LAYOUTS = {
 }
 
 
+# Keep the build gate even if _check passes. A different compiler can change
+# the reference RMS reduction order while the sampled FP16 outputs still match.
+# Before extending this list, compare every layout (including rounding boundaries),
+# gradients and RNG against BOTH the candidate and the pinned reference build.
+# See tests/migration/README.md#dq-rank4 for the upgrade checklist.
+_TORCH_VERSION = "2.9.1+cu130"
+_TRITON_VERSION = "3.5.1"
+_DEVICE_CAPABILITY = (12, 0)
+
+
 def supported_build():
-    # The row permutation depends on the compiler and target architecture.
     return (
-        kernels.is_triton_available() and getattr(kernels.triton, "__version__", None) == "3.5.1"
-        and torch.__version__ == "2.9.1+cu130"
+        kernels.is_triton_available() and getattr(kernels.triton, "__version__", None) == _TRITON_VERSION
+        and torch.__version__ == _TORCH_VERSION
+    )
+
+
+def warn_unsupported_build():
+    logger.warning(
+        "DQ rank-4 fusion OFF: detected PyTorch %s, Triton %s. Requires PyTorch %s, Triton %s. "
+        "Using original DQ. See tests/migration/README.md#dq-rank4 before changing versions.",
+        torch.__version__,
+        getattr(kernels.triton, "__version__", "unavailable"),
+        _TORCH_VERSION,
+        _TRITON_VERSION,
     )
 
 
@@ -113,9 +133,13 @@ class Rank4DQ:
         key = (z.device, base.shape[1], base.shape[2], factor, mul)
         if key not in self.checked:
             try:
-                if torch.cuda.get_device_capability(z.device) != (12, 0):
+                capability = torch.cuda.get_device_capability(z.device)
+                if capability != _DEVICE_CAPABILITY:
                     self.disabled = True
-                    logger.info("DQ rank-4 fusion unavailable for this device or build. Using original DQ.")
+                    logger.warning(
+                        "DQ rank-4 fusion OFF: detected SM %d.%d. Requires SM %d.%d. Using original DQ.",
+                        *capability, *_DEVICE_CAPABILITY,
+                    )
                     return None
                 from library.dq_rank4_kernel import launch
 

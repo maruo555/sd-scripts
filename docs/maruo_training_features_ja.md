@@ -330,7 +330,17 @@ Triton指定があるだけで、すべての層が融合カーネルを通っ�
 
 rankが混在する場合も層ごとに選びます。対象外の層、DQ開始前、統計や自動倍率の観測回、up層にフックがある場合などは従来の処理を維持します。初回は形状と倍率の組み合わせごとに、学習とは独立した乱数で合成入力の出力をビット単位で比較し、不一致の組み合わせを除外します。この確認は全入力や学習全体の再現性を保証するものではありません。
 
-起動ログの `candidate modules` は候補数です。初めて検査を通った時点で `DQ rank-4 fusion active` と表示します。従来のTriton量子化だけを使うには `--no-dq_delta_triton_rank4` を追加するか、TOMLで `dq_delta_triton_rank4 = false` を指定します。
+起動ログの `candidate modules` は候補数です。初めて検査を通った時点で `DQ rank-4 fusion active` と表示します。
+
+| ログに含まれる文字列 | 意味 |
+| --- | --- |
+| `DQ rank-4 fusion OFF: detected PyTorch` | バージョンが対象外、またはTritonを読み込めません。検出した版と必要な版を警告に表示します。 |
+| `DQ rank-4 fusion OFF: detected SM` | 最初の対象入力でGPUの世代が条件と異なりました。 |
+| `OFF by configuration` / `no rank-4 modules in DQ scope` | 設定で無効、または選択範囲にrank 4の層がありません。 |
+
+`OFF` は一括処理だけが無効という意味です。従来のDQが入力に応じてTritonまたはPyTorchを使います。Windowsではパッケージ名の `triton-windows` と、実行時に判定する `triton.__version__` の表記が異なります。例として `3.5.1.post24` の内部バージョンは `3.5.1` です。
+
+従来のTriton量子化だけを使うには `--no-dq_delta_triton_rank4` を追加するか、TOMLで `dq_delta_triton_rank4 = false` を指定します。
 
 一括処理が有効でも、TEとU-Netの更新方法や決定性の設定は変えません。初回検査で一致しない形状と倍率は以後も従来処理を使います。検査やカーネル起動で例外を検出した場合は、その学習で一括処理を停止します。起動前に生成済みの丸め乱数は、従来処理で再利用します。
 

@@ -1,4 +1,5 @@
 """Rank-4 dispatch, graph and RNG checks against the ordinary DQ path."""
+import logging
 from argparse import Namespace
 from types import SimpleNamespace
 
@@ -42,6 +43,36 @@ def test_mixed_ranks_and_no_triton_or_opt_out(monkeypatch):
     monkeypatch.setattr(dq_rank4, "supported_build", lambda: False)
     configure(modules)
     assert all(not hasattr(m.delta_quantizer, "rank4_forward") for m in modules)
+
+
+@pytest.mark.parametrize("installed", ["different_torch", "different_triton", "missing_triton"])
+def test_unsupported_build_warns_once_for_in_scope_rank4(monkeypatch, caplog, installed):
+    torch_version = "0.0.test" if installed == "different_torch" else dq_rank4._TORCH_VERSION
+    triton_version = "0.0.test" if installed == "different_triton" else dq_rank4._TRITON_VERSION
+    triton = None if installed == "missing_triton" else SimpleNamespace(__version__=triton_version)
+    modules = [adapter(4, "cpu"), adapter(4, "cpu", name="lora_unet_mid_attn2_to_k")]
+    monkeypatch.setattr(dq_rank4.kernels, "triton", triton)
+    monkeypatch.setattr(dq_rank4.kernels, "is_triton_available", lambda: triton is not None)
+    monkeypatch.setattr(torch, "__version__", torch_version)
+    with caplog.at_level(logging.WARNING, logger=dq_rank4.__name__):
+        configure(modules)
+    warnings = [r.getMessage() for r in caplog.records if r.name == dq_rank4.__name__]
+    assert len(warnings) == 1
+    detected = triton_version if triton is not None else "unavailable"
+    assert f"DQ rank-4 fusion OFF: detected PyTorch {torch_version}, Triton {detected}" in warnings[0]
+    assert f"Requires PyTorch {dq_rank4._TORCH_VERSION}, Triton {dq_rank4._TRITON_VERSION}" in warnings[0]
+    assert all(not hasattr(m.delta_quantizer, "rank4_forward") for m in modules)
+
+
+def test_no_build_warning_if_fusion_not_requested_or_no_targets(monkeypatch, caplog):
+    monkeypatch.setattr(dq_rank4, "supported_build", lambda: False)
+    with caplog.at_level(logging.INFO):
+        configure([adapter(8, "cpu")])
+        configure([adapter(4, "cpu")], dq_delta_triton_rank4=False)
+        configure([adapter(4, "cpu")], dq_delta_use_triton=False)
+    assert "no rank-4 modules in DQ scope" in caplog.text
+    assert "OFF by configuration" in caplog.text
+    assert "detected PyTorch" not in caplog.text
 
 
 @pytest.mark.parametrize("attribute,shape", [("multiplier", (640,)), ("multiplier", ()), ("scale", ())])
@@ -99,6 +130,38 @@ def test_six_variants_match_dropout_output_backward_and_rng(rows, channels):
 
 
 @cuda
+@torch.no_grad()
+def test_reference_rounding_boundaries():
+    """Exercise tiny RMS changes that a single uniform draw can hide. Test only."""
+    from library.dq_rank4_kernel import launch
+
+    device = torch.device("cuda", torch.cuda.current_device())
+    factor, mul = 0.3125, 3.0
+    for rows, widths in dq_rank4._LAYOUTS.items():
+        for channels in widths:
+            gen = torch.Generator(device=device).manual_seed(109)
+            z = torch.randn((1, rows, 4), generator=gen, device=device, dtype=torch.float16)
+            w = torch.randn((channels, 4), generator=gen, device=device, dtype=torch.float16) * 0.025
+            base = z.new_zeros((1, rows, channels))
+            delta = torch.nn.functional.linear(z, w) * factor
+            scale = dq_rank4.kernels.triton_compute_scale_bits_channel_rms(delta, bits=8, range_mul=mul, eps=1e-8)
+            assert scale is not None, (rows, channels)
+            # Straddle the reference's stochastic rounding threshold on a 24-bit grid.
+            # Assign the two sides to different elements using a private generator.
+            y = delta.float() / scale
+            step = 2.0 ** -24
+            high = ((y - y.floor()) / step).ceil() * step
+            high.clamp_max_(1.0 - step)
+            side = torch.rand(base.shape, generator=gen, device=device, dtype=torch.float32) < 0.5
+            rand = torch.where(side, high, (high - step).clamp_min_(0.0))
+            actual = launch(z, w, base, rand, factor, mul)
+            expected = base + dq_rank4.quantize_delta_triton(
+                delta, bits=8, range_mul=mul, observe=None, fused=False, rand=rand
+            )
+            assert torch.equal(actual.view(torch.int16), expected.view(torch.int16)), (rows, channels)
+
+
+@cuda
 def test_mixed_ranks_follow_active_attempt_and_return_after_stats():
     four = adapter(4, "cuda")
     eight = adapter(8, "cuda", name="lora_unet_mid_attn2_to_k")
@@ -128,7 +191,7 @@ def test_mixed_ranks_follow_active_attempt_and_return_after_stats():
     "mismatch", "check_error", "launch_error", "unverified_gpu", "rank8", "layout", "batch", "bf16",
     "multiplier", "hook", "warmup", "stats", "auto", "bits", "outside_attempt", "eval",
 ])
-def test_original_route_preserves_draws_and_gradients(monkeypatch, case):
+def test_original_route_preserves_draws_and_gradients(monkeypatch, case, caplog):
     m = adapter(8 if case == "rank8" else 4, "cuda")
     n = 2 if case == "batch" else 1
     rows = 78 if case == "layout" else 77
@@ -185,3 +248,6 @@ def test_original_route_preserves_draws_and_gradients(monkeypatch, case):
         assert driver.calls == 0
         assert driver.disabled == (case in ("check_error", "launch_error", "unverified_gpu"))
         assert list(driver.checked.values()) == {"mismatch": [False], "launch_error": [True]}.get(case, [])
+
+    if case == "unverified_gpu":
+        assert caplog.text.count("DQ rank-4 fusion OFF: detected SM 8.9. Requires SM 12.0") == 1
