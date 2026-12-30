@@ -6,10 +6,10 @@
 |---|---:|
 | 変更した本家ソース／日本語README／Git・校正設定 | 12件／1件／2件 |
 | 追加した実行用ソース・画面 | 80件 |
-| 追加したテスト・検証コード | 64件 |
+| 追加したテスト・検証コード | 65件 |
 | 追加した文書（本一覧・テスト手順を含む） | 8件 |
 | 追加したテスト用固定データ・依存環境・ライセンス | 6件 |
-| **合計** | **173件** |
+| **合計** | **174件** |
 
 - [変更した本家ファイル](#upstream-changes)
 - [追加した実行用ソース・画面](#runtime-files)
@@ -30,7 +30,7 @@
 | [library/args.py](../library/args.py) | 独自optimizerの引数案内と、設定ファイルを読み込んだ後の引数の再解析。 |
 | [library/config_util.py](../library/config_util.py) | dataset設定にsubsetのgroupを追加し、倍率・バッチ等の実効値を検査。 |
 | [library/subset.py](../library/subset.py) | 各形式のsubsetにgroupを保持。 |
-| [library/dataset.py](../library/dataset.py) | promoteの採点用class tokensと、画像別ログ用の読込位置を必要な場合にだけバッチへ渡す。 |
+| [library/dataset.py](../library/dataset.py) | 画像提示順専用のsampler。promoteの採点用class tokensと、画像別ログ用の読込位置を必要な場合にだけバッチへ渡す。 |
 | [library/controlnet_dataset.py](../library/controlnet_dataset.py) | ControlNetのsubsetから内部のDreamBoothデータセットへgroupを引き継ぐ。 |
 | [library/optimizer.py](../library/optimizer.py) | AdamW8bitFastとAdamWBnbの生成を本家のoptimizer選択に接続。 |
 | [library/sdxl_original_unet.py](../library/sdxl_original_unet.py) | strict時のnorm・attentionの演算精度と、拡散時刻埋め込みのfreq shiftを適用。 |
@@ -161,16 +161,17 @@
 
 ## 3. 追加したテスト・検証コード
 
-追加した検証コード64件の内訳は、pytest用58件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
+追加した検証コード65件の内訳は、pytest用59件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
 
 自動テストは合成入力や一時ファイルを使う。手動試験では、重みの読戻しにはSDXLモデルとLoRA、Guardianの更新順の確認にはモデルとデータセット、診断の再生成には完走したrunを実行者が指定する。小さなLoRAの更新比較には合成テンソルを使う。
 
-### 学習・optimizer・DQの回帰テスト（28件）
+### 学習・optimizer・DQの回帰テスト（29件）
 
 | ファイル | 役割 |
 |---|---|
 | [tests/migration/test_config.py](../tests/migration/test_config.py) | 独自CLI・TOMLの優先順位、既定値、固定倍率・自動倍率等の設定と不正入力を検査。 |
 | [tests/migration/test_dataset_options.py](../tests/migration/test_dataset_options.py) | datasetのgroup継承、実効倍率、batchや対象データの制約。 |
+| [tests/migration/test_image_shuffle.py](../tests/migration/test_image_shuffle.py) | 画像提示順の乱数の独立性、繰り返し数、epochの先頭、従来動作の維持。 |
 | [tests/migration/test_te_training.py](../tests/migration/test_te_training.py) | TE1/TE2のFC選択・LR・既存重み・dropout。 |
 | [tests/migration/test_lora_factory.py](../tests/migration/test_lora_factory.py) | LoRA生成時・学習時の重み読込とインスタンス間の独立。 |
 | [tests/migration/test_sdxl_precision.py](../tests/migration/test_sdxl_precision.py) | strict時のnorm・attentionの演算精度と勾配。実CUDAの経路も含む。 |

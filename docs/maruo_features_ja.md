@@ -24,6 +24,10 @@ U-Netの交差注意でK・VのLoRA出力側だけAdamの履歴をFP32にする[
 | TE1の大きな勾配を制限 | `--adam_te1_share_limit 0.98` | 例は98%。まず観測だけで分布を確認できます。 |
 | TE2の大きな勾配を制限 | `--adam_te2_share_limit 0.93` | 例は93%。小さい値ほど強く作用するので、TEごとに検討します。 |
 
+## 学習条件を比較する場合
+
+同じ画像を同じ順番で提示したいときは、比較する全条件で `--seed 39 --image_shuffle_seed 39` のように[提示順用のseed](maruo_training_features_ja.md#image-shuffle)もそろえます。下表の5例に任意で追加できます。省略時はこれまでの並べ替え方を保ちます。
+
 ## rank 4でDQを高速化する場合
 
 下表のDQを使う3例は、既存の `--dq_delta_use_triton` だけで[rank 4の一括処理](maruo_training_features_ja.md#triton-rank4)を自動選択します。対象外の層や統計を取る回では従来の処理を使います。同じ設定で従来のTriton処理と比較する場合は、片方にだけ `--no-dq_delta_triton_rank4` を追加してください。

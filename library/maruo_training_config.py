@@ -31,6 +31,9 @@ ADAM_TE_STANDARD = {
 SCOPES = ("unet", "te", "both")
 AUTO_PRESETS = ("default", "clip_rate_high", "clip_rate_high_narrow", "clip_rate_mid", "clip_rate_low", "clip_rate_low_auto")
 OPTIONS = {
+    "image_shuffle_seed": Option(
+        int, None, "Isolate training image order from other RNG users (batch size 1). Omit for legacy shuffling.",
+    ),
     "text_encoder_lr1": Option(float, None, "SDXL TE1 base learning rate"),
     "text_encoder_lr2": Option(float, None, "SDXL TE2 base learning rate"),
     "te_mlp_fc_only": Option(bool, False, "Train TE MLP fc1/fc2 LoRA layers"),
@@ -166,6 +169,7 @@ RETIRED = {key: reason for reason, keys in _RETIRED_GROUPS.items() for key in ke
 
 # Add a feature only after its training entry point has been connected and verified.
 WIRED_FEATURES = frozenset({
+    "image_shuffle_seed",
     "adam_unet_state_fp32",
     "dq_triton", "optimizer_bnb", "optimizer_fast", "averaging", "te_lr", "te_mlp_fc_only",
     "noise_before_text_encoder", "downscale_freq_shift", "strict_norms", "dq", "dq_auto",
@@ -248,6 +252,8 @@ def _te_lrs(args, values):
 
 
 def _validate_ranges(v):
+    if v["image_shuffle_seed"] is not None and not 0 <= v["image_shuffle_seed"] < 2**32:
+        raise ValueError("--image_shuffle_seed must be an integer in [0, 4294967295]")
     for key in ("avg_begin", "dq_delta_begin"):
         if not 0 <= v[key] <= 1:
             raise ValueError(f"--{key}: expected a fraction in [0,1], got {v[key]}")
@@ -289,6 +295,8 @@ def resolve_training_config(args):
     if values["adam_te_preset"] == "standard":
         values.update({k: v for k, v in ADAM_TE_STANDARD.items() if k not in requested})
     _validate_ranges(values)
+    if values["image_shuffle_seed"] is not None and getattr(args, "dataset_class", None):
+        raise ValueError("--image_shuffle_seed requires a built-in dataset, not --dataset_class")
     if values["opportunity_log"]:
         if getattr(args, "gradient_accumulation_steps", 1) != 1 or getattr(args, "deepspeed", False):
             raise ValueError("--opportunity_log requires --gradient_accumulation_steps 1 without DeepSpeed")
@@ -340,6 +348,7 @@ def resolve_training_config(args):
     if values["avg_cp"] and opt_name not in ("adamw8bit", "adamw8bitfast", "adamwbnb"):
         raise ValueError("--avg_cp requires AdamW8bit, AdamW8bitFast or AdamWBnb")
     training = {
+        "image_shuffle_seed": values["image_shuffle_seed"] is not None,
         "adam_unet_state_fp32": values["adam_unet_state_fp32"] == "kv_up",
         "adam_update_bound": values["adam_update_bound"] == "te",
         "adam_variance_support": support != "off",

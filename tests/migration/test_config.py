@@ -19,6 +19,21 @@ def settings(parser, *argv):
     return config.resolve_training_config(parse_training_args(parser, ["--network_module", "networks.lora", *argv]))
 
 
+def test_image_shuffle_seed_is_separate_and_opt_in(parser, tmp_path):
+    assert settings(parser, "--seed", "39").values["image_shuffle_seed"] is None
+    path = config_file(tmp_path, {"training": {"image_shuffle_seed": 0}})
+    base = settings(parser, "--config_file", path)
+    assert base.values["image_shuffle_seed"] == 0 and base.training_features == {"image_shuffle_seed"}
+    configured = settings(parser, "--config_file", path, "--image_shuffle_seed", "39", "--seed", "7")
+    assert configured.values["image_shuffle_seed"] == 39
+    assert not configured.observation_features
+    for invalid in ("-1", str(2**32)):
+        with pytest.raises(ValueError, match="image_shuffle_seed"):
+            settings(parser, "--image_shuffle_seed", invalid)
+    with pytest.raises(ValueError, match="dataset_class"):
+        settings(parser, "--image_shuffle_seed", "39", "--dataset_class", "custom.Dataset")
+
+
 def test_rank4_switch_only_modifies_existing_triton_path(parser, tmp_path):
     flags = ["--dq_delta_bits", "8", "--dq_delta_use_triton"]
     default = settings(parser, *flags)

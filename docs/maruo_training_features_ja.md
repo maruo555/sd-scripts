@@ -5,6 +5,7 @@ SDXL LoRAの独自機能を使った学習で、どの処理が重みを変え�
 |知りたいこと|読む章|
 |---|---|
 |どの学習で使えるか。1試行はどう進むか|[対象と処理の順序](#scope)、[旧版との比較](#noise-order)|
+|複数の学習で画像を同じ順に提示する|[提示順専用の乱数](#image-shuffle)|
 |学習する層、学習率、計算精度を変える|[TE1・TE2](#encoders)、[SDXL UNet](#unet)|
 |重みを更新する、見送る、epoch末に候補を採用する|[optimizer](#optimizer)、[Guardian](#guardian)、[平均とpromote](#averaging)|
 |LoRAの出力を量子化する|[固定倍率・bits](#dq)、[自動倍率](#dq-auto)、[Triton](#triton)|
@@ -24,6 +25,17 @@ SDXL LoRAの独自機能を使った学習で、どの処理が重みを変え�
 4. **試行末**に進捗を1つ進めます。対象の試行ではgroup loss、DQ統計・倍率の判断、rankを記録します。自動倍率の決定は以後のforwardに反映されます。この境界で定期サンプル・保存・外部操作も処理します。
 
 画面の `steps` は同期試行の数です。Guardianが見送った回も進むため、たとえば「100試行ごと」の観測時点と、「optimizerが100回更新された時点」は別々に数えます。
+
+<a id="image-shuffle"></a>
+
+### 画像の提示順をそろえる
+
+optimizerやログ設定を比較するときは、両方の学習に `--seed 39 --image_shuffle_seed 39` を指定します。前者は学習用、後者は訓練画像の提示順専用です。同じ数値でも別々の乱数を使います。提示順だけ変えたいときは後者だけを変更します。0も有効な指定です。
+
+- 省略すると従来どおり、準備中に決まったseedによるbucketのシャッフルとDataLoaderのシャッフルを使います。既存の `--seed` だけの学習を、新しい指定で遡って再現することはできません。
+- 指定時は組み込みdatasetのbatch size 1を利用し、サイズ別のbucket内を画像キー順に固定します。繰り返し分も含め、全datasetの参照位置を専用seedとepoch番号から1回ずつ並べ替えます。各workerは最初の画像からそのepochの番号を使います。独自の `--dataset_class` は対象外です。
+- 学習画像の登録内容、順序、繰り返し回数、bucket設定、訓練と検証の分割はそろえてください。検証用画像の分割、キャプションのシャッフル、反転、ノイズ、dropoutには別の設定や乱数が関わります。画像の提示順が一致しても学習結果の完全一致は保証されません。
+- 指定値は `training_settings.json` の `resolved.options.image_shuffle_seed` と、通常の重みメタデータの `ss_image_shuffle_seed` で確認できます。各epoch末のログ `Image order epoch=… id=…` は学習ループで受け取った画像キー列の照合用IDです。更新を見送った画像も含みます。画像キーが変わるとIDも変わります。各試行の詳細には `--opportunity_log` を併用します。
 
 <a id="noise-order"></a>
 

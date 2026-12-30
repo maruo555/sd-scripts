@@ -1,6 +1,7 @@
 """SDXL LoRA features at dataset, optimizer, checkpoint and epoch boundaries."""
 from dataclasses import dataclass, replace
 from functools import partial
+import hashlib
 import logging
 import time
 
@@ -42,6 +43,7 @@ class SdxlLoraTraining:
         self.group_timesteps = self.created_groups = None
         self.bound_optimizer = self.update_bound = None
         self.unet_state_optimizer = None
+        self.image_order = None
 
     def validate_dataset(self, blueprint):
         if self.config.changes_training:
@@ -129,6 +131,8 @@ class SdxlLoraTraining:
                                  text_encoding_strategy=text_encoding_strategy, tokenize_strategy=tokenize_strategy)
 
     def start_epoch(self, epoch, epochs):
+        if self.config.values.get("image_shuffle_seed") is not None:
+            self.image_order = hashlib.sha256()
         if self.averaging is not None:
             self.bank = self.averaging.bank if self.averaging.eligible(epoch, epochs) else None
 
@@ -138,6 +142,10 @@ class SdxlLoraTraining:
             self.started_at = None
 
     def validate_batch(self, batch):
+        if self.image_order is not None:
+            # Hash the keys actually consumed, including skipped updates. No paths in the log.
+            for key in batch["image_keys"]:
+                self.image_order.update(str(key).encode("utf-8") + b"\0")
         if self.output is not None and self.output.opportunity is not None:
             self.output.opportunity.begin(batch)
             self.group_timesteps = None
@@ -187,6 +195,9 @@ class SdxlLoraTraining:
         return self.guardian.skipped_steps if self.guardian is not None else None
 
     def after_epoch_save(self, epoch, epochs, network, optimizer, accelerator, diffusion_steps, step):
+        if self.image_order is not None:
+            logger.info("Image order epoch=%d id=%s", epoch, self.image_order.hexdigest()[:16])
+            self.image_order = None
         if self.averaging is not None:
             # epoch末の定期保存・サンプル生成を先に済ませることで、promote採用前の重みで両方を揃える。
             rows = self.averaging.finish_epoch(epoch, epochs, accelerator.unwrap_model(network), optimizer, self.score,

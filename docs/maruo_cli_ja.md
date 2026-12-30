@@ -1,8 +1,8 @@
 # SDXL LoRA 独自CLIリファレンス
 
-SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数58種とその否定形5種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
+SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数60種とその否定形6種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
 
-**このページの索引**　[独自学習引数58種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
+**このページの索引**　[独自学習引数60種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
 
 [Adamの補正対象と設定値を選んだ根拠](reports/adamw8bit_sdxl_ja.md)では、同じ勾配で計算をやり直した結果と、実学習を比較した結果を分けています。
 
@@ -17,6 +17,7 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 | U-Netの交差注意K・VのLoRA出力側だけAdam履歴をFP32にする | `--adam_unet_state_fp32 kv_up` | [実験用の対象範囲とメモリ](maruo_training_features_ja.md#adam-unet-kv) |
 | TEの8bit更新で上限を超えた成分を抑える | `--adam_update_bound te`、`--adam_update_bound_log` | [TE限定の理由・上限の計算](maruo_training_features_ja.md#adam-update-bound) |
 | 画像ごとのtimestepと更新機会を調べる | `--opportunity_log` | [画像別の記録](maruo_training_features_ja.md#opportunity) |
+| 比較する学習で画像の提示順をそろえる | `--seed 39 --image_shuffle_seed 39` | [提示順専用の乱数](maruo_training_features_ja.md#image-shuffle) |
 | optimizerを選び、勾配に応じて更新を見送る | `--optimizer_type`、`--grad_norm_mode` | [optimizer](maruo_training_features_ja.md#optimizer)・[Guardian](maruo_training_features_ja.md#guardian) |
 | epoch末の重みを平均し、候補を採点する | `--avg_cp`、`--avg_cp_mode` | [平均とpromote](maruo_training_features_ja.md#averaging) |
 | LoRAの出力差分（Δ）を量子化する | `--dq_delta_bits`、場所別倍率、bit schedule、自動倍率、CUDA高速経路 | [固定DQ](maruo_training_features_ja.md#dq)・[自動倍率](maruo_training_features_ja.md#dq-auto)・[Triton](maruo_training_features_ja.md#triton) |
@@ -32,6 +33,12 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 対象は `sdxl_train_network.py --network_module networks.lora`。表の「省略時」は、ほかの引数を指定して値が決まる場合も含む**実効値**です。フラグはCLIでは引数名だけを書きます。学習TOMLでは先頭の `--` を外したキーに数値・文字列・真偽値を設定し、同じ設定をCLIで明示するとCLIを優先します。実行ごとの入力・実効値はrun内の `training_settings.json` で確認できます。[学習の適用条件](maruo_training_features_ja.md#scope)・[引数定義と解決処理](../library/maruo_training_config.py)
 
 学習挙動を変える独自設定では、1プロセス、勾配蓄積1、各datasetの実効 `batch_size=1`・`network_multiplier=1.0` が前提です。途中状態の `--resume`、TE出力のキャッシュ、inpainting、subsetの `diff_output_preservation` と組み合わせた学習は対象外です。観測だけを追加した構成の再開と、以前のLoRAを初期重みにする方法は[学習の適用条件](maruo_training_features_ja.md#scope)にあります。
+
+### 画像の提示順
+
+| 引数 | 型・選択肢 | 省略時 | 効果・条件 |
+| --- | --- | --- | --- |
+| `--image_shuffle_seed` | 整数 0〜4294967295 | 従来のシャッフル | [画像の提示順](maruo_training_features_ja.md#image-shuffle)を学習用の乱数から独立させる。組み込みdataset、batch size 1。epochごとに並べ替え、実際の提示順の照合用IDをログに出す。 |
 
 ### TEとUNet
 

@@ -157,6 +157,8 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
         config = getattr(self, "maruo_config", None)
         if config is not None:
             metadata["ss_fp16_safe_norms_mode"] = config.values["fp16_safe_norms_mode"]
+            if config.values.get("image_shuffle_seed") is not None:
+                metadata["ss_image_shuffle_seed"] = str(config.values["image_shuffle_seed"])
             if config.values.get("noise_before_text_encoder"):
                 metadata["ss_noise_before_text_encoder"] = "True"
             if config.values.get("adam_update_bound") == "te":
