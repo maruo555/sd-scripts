@@ -4,15 +4,17 @@
 
 表は **1行が1つのCLI引数、1列が1つの学習例** です。横に読むと構成ごとの違いが分かり、縦に読むとその構成で指定する引数を拾えます。グループ名のリンクから詳しい説明に移れます。
 
-## TEの更新を診断・補助する場合
+## AdamW8bitFastで新しく学習する場合
 
-「独自機能なし」を除く4構成では、[プリセット](maruo_training_features_ja.md#adam-te-preset) `--adam_te_preset standard` で両TEの更新上限・継続補助・占有率制限と、Adamの診断ログ・画像別ログをまとめて有効にします。下表の `--opportunity_log` はプリセットに含まれるため、個別指定を省略できます。
+**まず `--adam_te_preset balanced_te2` を推奨します。** 両TEに従来の `standard` の保護をかけ、TE2だけ、8bitの記録誤差で大きくなりすぎた更新を縮め、小さくなりすぎた更新を補います。拡大は各要素で従来の補正後の1.25倍までです。
 
-[検証レポート　なぜTEと交差注意のK/Vに絞ったか](reports/adamw8bit_sdxl_ja.md)で、上限を下げると後続の更新が強まる例も紹介しています。
+「独自機能なし」を除く4構成で次の指定を使います。Adamのログと `--opportunity_log` はプリセットに含まれるので、個別のログ指定は省略できます。
 
 ```text
---optimizer_type AdamW8bitFast --adam_te_preset standard --report_after_training
+--optimizer_type AdamW8bitFast --adam_te_preset balanced_te2 --report_after_training
 ```
+
+従来と同じ補正に戻すときは `--adam_te_preset standard` を使います。プリセットの既定値は引き続き `off` です。`balanced_both` と `balanced_te1` はTE1への効果を比べるために選べます。[選択表と適用条件](maruo_training_features_ja.md#adam-te-preset) ／ [数値と画像で調べた結果](reports/balanced_te_sdxl_ja.md) ／ [従来の補正の根拠](reports/adamw8bit_sdxl_ja.md)
 
 U-Netの交差注意でK・VのLoRA出力側だけAdamの履歴をFP32にする[実験用設定](maruo_training_features_ja.md#adam-unet-kv)は、別に `--adam_unet_state_fp32 kv_up` を追加します。プリセットだけでは無効です。
 
@@ -20,13 +22,15 @@ U-Netの交差注意でK・VのLoRA出力側だけAdamの履歴をFP32にする[
 
 | 目的 | プリセットの設定 | 選び方 |
 |---|---|---|
-| 上限付近の移動が続く成分を補助 | `--adam_variance_support te` | `te` は両TE。片方なら `te1` または `te2`。 |
+| 上限付近の移動が続く成分を補助 | `--adam_variance_support te` | `te` は両TE。双方向補正には、補正対象を含む指定が必要です。 |
 | TE1の大きな勾配を制限 | `--adam_te1_share_limit 0.98` | 例は98%。まず観測だけで分布を確認できます。 |
 | TE2の大きな勾配を制限 | `--adam_te2_share_limit 0.93` | 例は93%。小さい値ほど強く作用するので、TEごとに検討します。 |
 
 ## 学習条件を比較する場合
 
 同じ画像を同じ順番で提示したいときは、比較する全条件で `--seed 39 --image_shuffle_seed 39` のように[提示順用のseed](maruo_training_features_ja.md#image-shuffle)もそろえます。下表の5例に任意で追加できます。省略時はこれまでの並べ替え方を保ちます。
+
+`standard` と比較するときは、入力・学習条件をそろえてプリセット名だけを変えます。各epoch末の `Image order` のIDが一致すると、学習ループで受け取った画像キーの列を照合できます。ノイズ、逆伝播、更新を見送る位置まで同じになる保証はありません。
 
 ## rank 4でDQを高速化する場合
 
@@ -60,7 +64,7 @@ U-Netの交差注意でK・VのLoRA出力側だけAdamの履歴をFP32にする[
 | **[学習期間・更新](maruo_training_features_ja.md#optimizer)** | `--max_train_epochs` | `40` | `40` | `40` | `40` | `40` |
 |  | `--seed` | `39` | `39` | `39` | `39` | `39` |
 |  | `--optimizer_type` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` | `AdamW8bitFast` |
-|  | `--adam_te_preset` | - | `standard` | `standard` | `standard` | `standard` |
+|  | `--adam_te_preset` | - | `balanced_te2` | `balanced_te2` | `balanced_te2` | `balanced_te2` |
 |  | `--adam_unet_state_fp32` | - | `kv_up`（任意） | `kv_up`（任意） | `kv_up`（任意） | `kv_up`（任意） |
 |  | `--learning_rate` | `3.5e-4` | `3.5e-4` | `3.5e-4` | `3.5e-4` | `3.5e-4` |
 |  | `--lr_scheduler` | - | `constant_with_warmup` | `constant_with_warmup` | `constant_with_warmup` | `constant_with_warmup` |

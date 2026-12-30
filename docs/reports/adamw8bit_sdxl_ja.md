@@ -6,6 +6,8 @@
 
 [設定と適用条件](../maruo_training_features_ja.md#adam-te-preset) ・ [診断グラフの読み方](../maruo_training_features_ja.md#adam-diagnostics) ・ [実装](../../library/adam_update_bound.py)
 
+**続編**　[8bitの記録誤差とTE2の双方向補正](balanced_te_sdxl_ja.md)では、ここで扱う `standard` を基準に、更新が小さすぎる側も補う方法を比較した。従来の条件は `--adam_te_preset standard` で引き続き選べる。
+
 ## どの問題に何を使うか
 
 | 観測した現象 | 選択肢 | 作用する範囲 |

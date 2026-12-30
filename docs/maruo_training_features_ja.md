@@ -7,9 +7,10 @@ SDXL LoRAの独自機能を使った学習で、どの処理が重みを変え�
 |どの学習で使えるか。1試行はどう進むか|[対象と処理の順序](#scope)、[旧版との比較](#noise-order)|
 |複数の学習で画像を同じ順に提示する|[提示順専用の乱数](#image-shuffle)|
 |学習する層、学習率、計算精度を変える|[TE1・TE2](#encoders)、[SDXL UNet](#unet)|
+|8bitのTE更新幅を補正し、縮小・拡大を確かめる|[プリセット](#adam-te-preset)、[双方向補正](#adam-te-balanced)、[診断](#adam-diagnostics)|
 |重みを更新する、見送る、epoch末に候補を採用する|[optimizer](#optimizer)、[Guardian](#guardian)、[平均とpromote](#averaging)|
 |LoRAの出力を量子化する|[固定倍率・bits](#dq)、[自動倍率](#dq-auto)、[Triton](#triton)|
-|何が起きたか記録とファイルで確かめる|[9種類のCSV](#logging)、[run・設定・重み](#run-output)、[実行中の操作](#control)|
+|何が起きたか記録とファイルで確かめる|[10種類のCSV](#logging)、[run・設定・重み](#run-output)、[実行中の操作](#control)|
 
 <a id="scope"></a>
 
@@ -36,6 +37,7 @@ optimizerやログ設定を比較するときは、両方の学習に `--seed 39
 - 指定時は組み込みdatasetのbatch size 1を利用し、サイズ別のbucket内を画像キー順に固定します。繰り返し分も含め、全datasetの参照位置を専用seedとepoch番号から1回ずつ並べ替えます。各workerは最初の画像からそのepochの番号を使います。独自の `--dataset_class` は対象外です。
 - 学習画像の登録内容、順序、繰り返し回数、bucket設定、訓練と検証の分割はそろえてください。検証用画像の分割、キャプションのシャッフル、反転、ノイズ、dropoutには別の設定や乱数が関わります。画像の提示順が一致しても学習結果の完全一致は保証されません。
 - 指定値は `training_settings.json` の `resolved.options.image_shuffle_seed` と、通常の重みメタデータの `ss_image_shuffle_seed` で確認できます。各epoch末のログ `Image order epoch=… id=…` は学習ループで受け取った画像キー列の照合用IDです。更新を見送った画像も含みます。画像キーが変わるとIDも変わります。各試行の詳細には `--opportunity_log` を併用します。
+- 提示順を照合するときは、まず各epochのIDを比べます。一致しても、GuardianやAMPが更新を見送った位置は異なる場合があります。`opportunity.csv` の `attempt_step`、`sample_index`、`worker_epoch`、`timestep`、`outcome` を順に照らし合わせてください。複数のdatasetを連結した場合、`sample_index` は各 `dataset_index` 内の位置です。
 
 <a id="noise-order"></a>
 
@@ -87,13 +89,21 @@ LRが0のグループはoptimizerの更新から外れます。すでに取り�
 
 ### TEの設定をまとめて指定する
 
-[検証レポート　なぜTEと交差注意のK/Vに絞ったか](reports/adamw8bit_sdxl_ja.md)に、同じ勾配での再計算、閾値の選び方、実学習で再現しなかった点をまとめました。
+新規の比較には `balanced_te2` を推奨します。まず `standard` と同じ6項目で両方のテキストエンコーダーを保護し、TE2にだけ[双方向補正](#adam-te-balanced)を加えます。従来の条件を使う場合は `standard` のままで構いません。
 
 ```text
---optimizer_type AdamW8bitFast --adam_te_preset standard
+--optimizer_type AdamW8bitFast --adam_te_preset balanced_te2 --report_after_training
 ```
 
-`standard` は次の6項目を設定します。どちらのTEにも学習対象の8bit状態が必要です。画像別ログを含むため、1プロセス、1画像、勾配蓄積1で使います。値は検証の出発点で、あらゆるデータに最適という意味はありません。
+| `--adam_te_preset` | 両TEに共通の6項目 | 双方向補正を加える対象 | 使い分け |
+|---|---|---|---|
+| `off`（既定） | 個別指定のみ | なし | 従来の未指定時と同じ |
+| `standard` | 有効 | なし | 従来の補正を再利用する場合や比較の基準 |
+| `balanced_te2` | 有効 | TE2 | 推奨。TE1は従来の補正を維持 |
+| `balanced_both` | 有効 | TE1・TE2 | TE1への追加効果を調べる場合 |
+| `balanced_te1` | 有効 | TE1 | 補正するTEを入れ替えて比べる場合 |
+
+`off` 以外のプリセットは、次の6項目をまとめて設定します。どちらのTEにも学習可能な8bit状態が必要です。1プロセス、1画像、勾配蓄積1で使います。
 
 | 項目 | 値 | 処理 |
 |---|---|---|
@@ -105,9 +115,26 @@ LRが0のグループはoptimizerの更新から外れます。すでに取り�
 | `--opportunity_log` | 有効 | 画像ごとのtimestepと更新の採否を記録する |
 
 - 既定の `--adam_te_preset off` は個別指定だけを使います。プリセットと併用した個別指定は、引数の並びにかかわらず優先されます。学習設定TOMLでも個別の値を優先します。
-- 例として `--adam_te_preset standard --adam_te2_share_limit 0.97 --no-opportunity_log` はTE2の上限を97%に変更し、画像別ログを省きます。両方のAdamログを省くには `--no-adam_update_bound_log` を追加します。
-- 継続補助は `--adam_variance_support off` で解除できます。片側だけの占有率制限や上限なしの観測には、プリセットを外して必要な項目だけを指定してください。依存する機能を残して上限だけを無効にするとエラーになります。
-- optimizer、学習後の診断出力 `--report_after_training`、U-Netの履歴精度は別に指定します。画像順とtimestepの抽選方法は変えません。
+- 例として `--adam_te_preset standard --adam_te2_share_limit 0.97 --no-opportunity_log` はTE2の上限を97%に変更し、画像別ログを省きます。双方向補正を含むAdamのログを省くには `--no-adam_update_bound_log` を追加します。
+- `standard` では `--adam_variance_support off` で継続補助を解除できます。双方向補正には対象のTEのFP32の控えが必要です。例えば `balanced_te2` は `te` または `te2` を受け付けます。必要な継続補助や更新上限を無効にした組み合わせはエラーになります。片側だけの占有率制限や上限なしの観測には、プリセットを外して必要な項目だけを指定します。
+- optimizer、`--report_after_training`、[画像提示順専用seed](#image-shuffle)、U-Netの履歴精度は別に指定します。どのプリセットもtimestepの抽選方法やGuardianの判定式は変えません。通常の保存メタデータには `off` 以外の値を `ss_adam_te_preset` に記録します。
+- 実験版の学習設定TOMLを使う場合は、[採用を見送った研究用の設定](reports/balanced_te_sdxl_ja.md#deferred)を取り除きます。無効値のまま残してもエラーになります。
+
+<a id="adam-te-balanced"></a>
+
+### TEの更新が大きすぎる場合と小さすぎる場合を補う
+
+Adamは過去の勾配の二乗を使って重みの移動幅を決めます。8bitで保存した値が小さすぎると次の移動が大きくなり、逆に大きすぎると動きにくくなります。`balanced_te2` は継続補助のためにすでに持っているFP32の二次履歴を使って、TE2の移動幅を成分ごとに見直します。
+
+1. **更新前**に対象の8bit二次履歴を復元します。占有率制限後にAdamが使う勾配を、8bit側とFP32の控えの両方に1回ずつ反映して分母を比べます。
+2. **分母の比**（8bitから復元した側 ÷ FP32の控え側）が **0.90以上1.10以下** なら従来の補正結果を使います。範囲外では、重み減衰を除いたAdamの元の移動にこの比を掛け、[従来の上限](#adam-update-bound)を適用します。補正済みの値に倍率を重ねる処理は行いません。
+3. **拡大は従来の補正後の移動の1.25倍まで**です。元の提案が上限にかかった成分と継続補助の対象は縮小だけを許します。元の移動がゼロ、計算が非有限、丸め後に向きが反転する、拡大上限を超える、といった場合は従来の値を使います。
+
+学習率が正で、対象テンソルのAdam更新が2回目以降のときに判定します。初回が学習率ゼロでも履歴は始まります。勾配のないテンソルや更新を見送った回は進みません。小さいテンソルなどで元からFP32の履歴を使う場合は対象外です。
+
+- `AdamW8bitFast` のブロック単位8bit状態を使い、二次履歴を256要素ごとのスケールと256項目の表から復元します。末尾の端数はテンソルごとに扱います。形式が合わない場合はエラーになります。
+- 双方向補正はAdamの一次・二次履歴に補正値を書き戻しません。変わった重みは次回の勾配や継続補助の判定に影響し得ます。追加の逆伝播は不要ですが、対象の復元と比較に一時メモリと計算時間がかかります。
+- [検証記録](reports/balanced_te_sdxl_ja.md)では、32bitとの数値差、生成結果の目隠し評価、TE1への追加を推奨から外した理由を分けて説明します。[従来の補正とK/Vの記録](reports/adamw8bit_sdxl_ja.md)も参照してください。
 
 <a id="adam-unet-kv"></a>
 
@@ -124,7 +151,7 @@ SDXLのU-Netでテキストを受け取る交差注意のうち、`attn2.to_k` �
 - 新規の単一プロセス学習に使います。対象の学習可能な重みがない場合や `AdamW8bitFast` 以外では停止します。
 - 開始時に、8bitから切り替えるテンソル数（`promoted`）、その要素数（`elements`）、小さいテンソルなど元からFP32の数（`already_fp32`）を表示します。元からFP32の重みには追加の状態を作りません。
 - 変更する2つの履歴の本体は1要素あたり計6バイト増えます。8bit用の付随データや作業領域も変わるため、この計算だけでは実際のピークVRAMは決まりません。
-- 通常の保存メタデータには有効時に `ss_adam_unet_state_fp32=kv_up` を記録します。プリセットの利用時は `ss_adam_te_preset=standard` と実際の補正設定も記録します。選んだ場所の更新が変わると、以後の勾配は他の層にも波及します。再現性や画質の向上を保証する設定ではありません。
+- 通常の保存メタデータには有効時に `ss_adam_unet_state_fp32=kv_up` を記録します。TEのプリセットから独立して指定できます。選んだ場所の更新が変わると、以後の勾配は他の層にも波及します。再現性や画質の向上を保証する設定ではありません。
 
 <a id="adam-update-bound"></a>
 
@@ -229,7 +256,7 @@ Guardian は勾配を見て更新全体を見送ります。この機能は実�
 
 #### 学習後の診断と設定の選び方
 
-まず `--optimizer_type AdamW8bitFast --adam_update_bound_log --report_after_training` で観測します。ログだけでは補正は有効になりません。上限を使うには `--adam_update_bound te`、両TEの継続補助を使うにはさらに `--adam_variance_support te` を加えます。占有率制限は必要なTEのみに個別指定できます。両TEの補正と診断をまとめて使う例です。
+観測だけを行う場合は `--optimizer_type AdamW8bitFast --adam_update_bound_log --report_after_training` を使います。ログだけでは補正は有効になりません。双方向補正の測定には `balanced_te2` などを指定します。次は比較のため、`standard` のAdam関連の設定を個別に指定し、画像別ログを省く例です。
 
 ```text
 --optimizer_type AdamW8bitFast --adam_update_bound te --adam_variance_support te --adam_te1_share_limit 0.98 --adam_te2_share_limit 0.93 --adam_update_bound_log --report_after_training
@@ -243,9 +270,21 @@ Guardian は勾配を見て更新全体を見送ります。この機能は実�
 |---|---|
 | 上限 | 100万要素あたりの超過数と最大倍率をepoch別に見ます。超過は補正前の提案です。占有率制限が有効な場合は、すでに占有率制限の適用後にAdamが計算した提案です。 |
 | 継続補助 | 変わった延べ要素のうち、今回も上限を超えた分と、上限内で補助が続いた分に分けます。適用後の連続は減衰を除いた移動が同じ向きに上限の99.9%以上だった長さです。提案と適用後の最長記録が同一の要素とは限りません。 |
+| 双方向補正 | TEごとに、従来の補正から縮小・拡大した延べ要素数、変更率、最大拡大倍率、相対距離を表で確認します。集計できる行がない場合と補正による変更が0件の場合を区別します。 |
 | 占有率 | 判定対象の最大と95%点（小さい順に並べ、件数の95%を切り上げた順位）を確認します。TEとepochを選び、点や上位の行から提示番号、Adam呼出番号、適用前後、倍率を読めます。初期の判定対象外も散布図には残ります。 |
 
 `adam_adjustment.csv` は1回のAdam呼出につき、記録対象のTEごとに1行です。継続補助の `positive_numel`、`support_changed`、`support_continued`、`support_delta_l2` は、正の学習率の対象要素、従来の上限だけの場合から変わった要素、そのうち今回超過しなかった要素、変化分のL2ノルムです。移動後の同方向最長は `applied_same_direction`、適用後の移動量は `applied_l2` です。継続補助を使わなかった場合は補助固有の列を空欄にします。
+
+`adam_balance.csv` は、双方向補正の対象で `--adam_update_bound_log` が有効な場合に出力します。条件を満たす更新のグループごとに1行あり、同じTE・同じ試行に複数行ある場合があります。`--no-adam_update_bound_log` を指定しても重みの補正は続きます。過去のrunにこのCSVがなければ、双方向補正の表は表示しません。
+
+| 列 | 読み方 |
+|---|---|
+| `scope`、`tensor_step`、`numel` | 対象のTE、そのテンソルのAdam更新回数、照合した要素数。見送り回や学習率ゼロは照合に含めません。 |
+| `ratio_low`、`ratio_high`、`protected` | 分母の比が0.90未満、1.10超、拡大を禁止した要素の数。拡大禁止と範囲外は重複し得ます。 |
+| `reduced`、`enlarged`、`max_factor` | 従来の補正後に比べ、最終的な移動幅が小さくなった数、大きくなった数、最大拡大倍率（拡大なしは1）。変更率は両方の件数の合計を延べ要素数で割ります。 |
+| `standard_l2`、`balance_delta_l2`、`applied_l2` | 同じ重み・勾配から求めた従来の移動、追加補正による差、適用後の移動のL2ノルム。重み減衰分は除きます。 |
+
+表の相対距離は、各行の `balance_delta_l2` の二乗和の平方根を、同様にまとめた `standard_l2` で割った値です。分母がゼロなら「—」です。継続補助の件数は双方向補正を加える前の値を使い、`applied_l2` や同方向の連続は最終的な移動で計算します。いずれも学習中の動作を示す値で、画像の採点には使いません。
 
 占有率制限の `share_min_step` は対象テンソルの最小更新回数です。`share_eligible` は初期期間を過ぎ履歴があるかを表します。`share_before` は制限を指定しなくても観測します。指定した場合は `share_limit`、実際にAdamに渡した勾配による `share_after`、`gradient_factor` も残ります。倍率が1未満の行が発動です。見送り時は行が出ません。`--opportunity_log` も有効なら、見送りが確認できた位置を散布図に示します。
 
@@ -360,7 +399,7 @@ rankが混在する場合も層ごとに選びます。対象外の層、DQ開�
 
 <a id="logging"></a>
 
-## 9種類のCSVの読み分け
+## 10種類のCSVの読み分け
 
 各CSVは機能を有効にしたrunに作られます。欠けた観測や空欄を数値0として補わず、`run.json` の記録状態と併せて読みます。
 
@@ -372,6 +411,7 @@ rankが混在する場合も層ごとに選びます。対象外の層、DQ開�
 |`rank.csv`|100同期試行ごと、Guardianを通過した回のUNet LoRA 1モジュール|有効rank／設定rankの `rank_sat`、最も強い成分のエネルギー割合 `rank_top1`、総エネルギー `rank_energy`|
 |`adam_bound.csv`|TE の更新条件ごとの延べ要素数と超過数|[適用範囲・連続超過の見方](#adam-update-bound)|
 |`adam_adjustment.csv`|TE とAdam呼出ごとの継続補助、適用後の連続、勾配の占有率と制限の発動|[学習後の診断](#adam-diagnostics)|
+|`adam_balance.csv`|TEの更新条件ごとの分母の比、縮小・拡大、従来の補正との差|[双方向補正の表と各列](#adam-diagnostics)|
 |`opportunity.csv`|画像ごとの試行・timestep・学習率・更新結果|[画像IDと学習機会の見方](#opportunity)|
 |`group_loss.csv`|勾配を同期した回の最後のバッチのloss。Guardianが棄却した回とlossが非有限の回は省く|groupとsubset、`timestep`、`bucket_reso`、loss、groupごとのEMAと観測数|
 |`promote.csv`|1 epochの候補判断または平均窓の内訳|採点・採用の件数を数えるときは `decision` 行を使用|
