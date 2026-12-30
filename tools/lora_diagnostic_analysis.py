@@ -2,7 +2,7 @@
 from collections import Counter
 import hashlib
 
-from tools.lora_diagnostic_adam import analyze_adam_adjustment, analyze_adam_bound
+from tools.lora_diagnostic_adam import analyze_adam_adjustment, analyze_adam_balance, analyze_adam_bound
 from tools.lora_diagnostic_dq import analyze_dq
 from tools.lora_diagnostic_inspection import gradient_inspection, share_intervals
 from tools.lora_diagnostic_numbers import mean_tail, moving_average, safe_float
@@ -165,6 +165,11 @@ def analyze_streams(reader, streams, resolved, window=100, module_param_counts=N
             streams["adam_bound"].rows if "adam_bound" in streams else [],
         )
         result["adam_adjustment"] = dict(stats, status=stream.status)
+        observed += len(stream.rows) - stats["omitted"]
+    if "adam_balance" in streams and streams["adam_balance"].status != "disabled":
+        stream = streams["adam_balance"]
+        stats = analyze_adam_balance(stream.rows)
+        result["adam_balance"] = dict(stats, status=stream.status)
         observed += len(stream.rows) - stats["omitted"]
     opportunities = streams["opportunity"].rows if "opportunity" in streams else []
     groups = result.get("adam_adjustment", {}).get("groups", [])

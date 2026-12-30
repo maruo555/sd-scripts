@@ -405,6 +405,28 @@
     "derived": [],
     "retired": []
   },
+  "adam_balance": {
+    "columns": [
+      "epoch",
+      "attempt_step",
+      "optimizer_calls_after",
+      "scope",
+      "tensor_step",
+      "numel",
+      "ratio_low",
+      "ratio_high",
+      "protected",
+      "enlarged",
+      "reduced",
+      "max_factor",
+      "standard_l2",
+      "balance_delta_l2",
+      "applied_l2"
+    ],
+    "retained": {},
+    "derived": [],
+    "retired": []
+  },
   "opportunity": {
     "columns": [
       "epoch",

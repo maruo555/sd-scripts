@@ -106,6 +106,7 @@ class SdxlLoraTraining:
         if self.bound_optimizer is not None:
             from library.adam_update_bound import AdamUpdateBound
             from library.adamw8bit_fast import AdamW8bitFast
+            from library.maruo_training_config import adam_balance_scopes
 
             if type(self.bound_optimizer) is not AdamW8bitFast or accelerator.num_processes != 1:
                 raise ValueError("Adam update bound requires a single AdamW8bitFast training process")
@@ -118,6 +119,7 @@ class SdxlLoraTraining:
                 support_te2=support in ("te2", "te"),
                 share_limit=self.config.values.get("adam_te1_share_limit"),
                 share_limit_te2=self.config.values.get("adam_te2_share_limit"),
+                balance_scopes=adam_balance_scopes(self.config.values),
             )
             self.bound_optimizer.adam_update_bound = self.update_bound
         if self.output is not None:
@@ -179,6 +181,8 @@ class SdxlLoraTraining:
         if self.update_bound is not None and self.update_bound.log and self.output is not None:
             self.output.writer.append("adam_bound", self.update_bound.take_rows(epoch, step))
             self.output.writer.append("adam_adjustment", self.update_bound.take_adjustment_rows(epoch, step))
+            if self.update_bound.balance_scopes:
+                self.output.writer.append("adam_balance", self.update_bound.take_balance_rows(epoch, step))
         if self.output is not None and self.output.opportunity is not None:
             row = self.output.opportunity.finish(epoch, step, skipped)
             self.output.writer.append("opportunity", [row])

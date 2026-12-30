@@ -12,6 +12,11 @@ import math
 import torch
 
 
+# Ratios compare the native and reference denominators, not the gradients.
+_BALANCE_LOW, _BALANCE_HIGH = 0.9, 1.1
+_BALANCE_MAX_FACTOR = 1.25
+
+
 def adam_ratio_limit(step, beta1, beta2):
     """Cauchy-Schwarz bound sqrt(sum(a_i**2 / b_i)) for normalized EMA weights."""
     if step < 1 or not 0 <= beta1 < 1 or not 0 < beta2 < 1:
@@ -39,6 +44,72 @@ def limit_update(before, after, decay, limit):
 
 def _pack(tensors):
     return torch.cat([t.reshape(-1) for t in tensors])
+
+
+def _previous_variance(states, codes):
+    """Decode bitsandbytes blockwise Adam v *before* the in-place update."""
+    # bitsandbytes uses a separate absmax array for every parameter.
+    block = 256
+    table = states[0].get("qmap2")
+    packed = True
+    for state in states:
+        n = state["state2"].numel()
+        if (state["state2"].dtype != torch.uint8
+                or "qmap2" not in state or state["qmap2"].shape != (256,)
+                or "absmax2" not in state or state["absmax2"].shape != ((n + block - 1) // block,)):
+            raise RuntimeError("Adam variance correction requires bitsandbytes blockwise uint8 Adam with 256-element blocks")
+        packed &= n % block == 0 and state["qmap2"] is table
+    if packed:
+        scales = _pack([s["absmax2"] for s in states])
+        return (table[codes.long()].view(-1, block) * scales[:, None]).flatten()
+
+    # A final partial block belongs to just one parameter. Do not let its
+    # scale spill into the next parameter, even if the packed size is aligned.
+    parts = []
+    for state in states:
+        code = state["state2"].flatten()
+        scale = state["absmax2"].repeat_interleave(block)[:code.numel()]
+        parts.append(state["qmap2"][code.long()] * scale)
+    return _pack(parts)
+
+
+def _denominator_ratio(previous_v, grad, variance, step, beta2, eps):
+    # Both denominators include the current, share-limited gradient exactly once.
+    e = eps * math.sqrt(1 - beta2**step)
+    native = (previous_v * beta2 + grad.square() * (1 - beta2)).sqrt() + e
+    return native / (variance.sqrt() + e)
+
+
+def balance_update(before, standard, move, previous_v, grad, variance, step, decay, limit, beta2, eps, protected):
+    """Correct both tails of the denominator error without changing either Adam history."""
+    ratio = _denominator_ratio(previous_v, grad, variance, step, beta2, eps)
+    center = before.double() * decay
+    original = standard.double() - center
+    # Start from the raw displacement. Preserve both FP32 rounding points:
+    # first at the Adam bound, then at the ceiling relative to standard.
+    raw = (center + (move * ratio.double()).clamp(-limit, limit)).float()
+    delta = raw.double() - center
+    use = ((ratio < _BALANCE_LOW) | (ratio > _BALANCE_HIGH)) & (original != 0) & (original * delta >= 0)
+    use &= torch.isfinite(ratio) & torch.isfinite(variance) & torch.isfinite(move) & torch.isfinite(original)
+    ceiling = torch.where(protected, original.abs(), _BALANCE_MAX_FACTOR * original.abs())
+    candidate = (center + delta.clamp(-ceiling, ceiling)).float()
+    applied = candidate.double() - center
+    # Rounding to the next representable weight can cross the center or the ceiling.
+    valid = use & (applied * original >= 0) & (applied.abs() <= ceiling)
+    return torch.where(valid, candidate, standard), ratio
+
+
+def _balance_metrics(before, safe, applied, decay, balance):
+    """Keep diagnostics on device until the existing per-group transfer."""
+    standard, ratio, protected = balance
+    reference = standard.double() - before.double() * decay
+    grew = applied.abs() > reference.abs()
+    factor = torch.where(grew, applied.abs() / reference.abs(), 1.)
+    return (
+        torch.linalg.vector_norm(reference), torch.linalg.vector_norm(safe.double() - standard),
+        (ratio < _BALANCE_LOW).sum(), (ratio > _BALANCE_HIGH).sum(), protected.sum(), grew.sum(),
+        (applied.abs() < reference.abs()).sum(), factor.max(),
+    )
 
 
 def supported_update(before, safe, move, active, grad, variance, step, decay, limit, beta2, eps):
@@ -88,7 +159,7 @@ class AdamUpdateBound:
 
     @classmethod
     def from_network(cls, network, optimizer, *, apply, log, support_te1=False, support_te2=False,
-                     share_limit=None, share_limit_te2=None):
+                     share_limit=None, share_limit_te2=None, balance_scopes=()):
         owners = {
             id(p): f"te{module.text_encoder_index}"
             for module in network.text_encoder_loras
@@ -99,17 +170,26 @@ class AdamUpdateBound:
         if not optimizer.initialized:
             optimizer.check_overrides()
         bound = cls(optimizer, owners, apply=apply, log=log, support_te1=support_te1, support_te2=support_te2,
-                    share_limit=share_limit, share_limit_te2=share_limit_te2)
+                    share_limit=share_limit, share_limit_te2=share_limit_te2, balance_scopes=balance_scopes)
         # Keep training-time messages independent of the logging handler's RNG.
         print(f"AdamW8bitFast TE tensors: {bound.coverage}")
+        if bound.balance_scopes:
+            names = ", ".join(scope.upper() for scope in bound.balance_scopes)
+            print(f"AdamW8bitFast balanced: {names}, ratio outside [{_BALANCE_LOW}, {_BALANCE_HIGH}], "
+                  f"expansion up to {_BALANCE_MAX_FACTOR}x")
         return bound
 
     def __init__(self, optimizer, owners, *, apply, log, support_te1=False, support_te2=False,
-                 share_limit=None, share_limit_te2=None):
+                 share_limit=None, share_limit_te2=None, balance_scopes=()):
         if (support_te1 or support_te2) and not apply:
             raise ValueError("Variance support requires the Adam update bound")
         self.support_te1 = support_te1
         self.support_te2 = support_te2
+        self.balance_scopes = tuple(balance_scopes)
+        for scope in self.balance_scopes:
+            if not {"te1": support_te1, "te2": support_te2}.get(scope):
+                raise ValueError("Balanced correction requires variance support for each selected TE")
+        self.balance_rows = []
         self.decay_after_update = optimizer.decay_after_update
         self.apply = apply
         self.log = log
@@ -219,14 +299,20 @@ class AdamUpdateBound:
 
         batches = []
         for key, params in grouped.items():
-            support = key[4]
+            scope, step, _, limit, support = key
             # Snapshot v and m codes before bitsandbytes updates them in place.
             zero_v = None
-            if (self.log or support is not None) and key[1] > 1:
+            previous_v = None
+            if (self.log or support is not None) and step > 1:
                 states = [optimizer.state[p] for p in params]
                 # bnb dynamic/udynamic maps encode exact zero as 127 and 0 respectively.
-                zero_v = (_pack([s["state2"] for s in states]) == 0) & (_pack([s["state1"] for s in states]) != 127)
-            batches.append((key[:4] if support is None else key, params, _pack(params), zero_v))
+                codes = _pack([s["state2"] for s in states])
+                zero_v = (codes == 0) & (_pack([s["state1"] for s in states]) != 127)
+                if limit > 0 and scope in self.balance_scopes:
+                    previous_v = _previous_variance(states, codes)
+            # Preserve the ordinary snapshot layout unless the extra estimate is needed.
+            batch = (key[:4] if support is None else key, params, _pack(params), zero_v)
+            batches.append(batch if previous_v is None else (*batch, previous_v))
         return batches
 
     @torch.no_grad()
@@ -234,7 +320,8 @@ class AdamUpdateBound:
         self.calls += 1
         self.pending = []
         self.adjustments = {}
-        for key, params, before, zero_v in batches:
+        self.balance_rows = []
+        for key, params, before, zero_v, *snapshot in batches:
             _, step, decay, limit = key[:4]
             support = key[4] if len(key) == 5 else None
             for p in params:
@@ -249,10 +336,21 @@ class AdamUpdateBound:
             after = _pack(params)
             safe, mask, move = limit_update(before, after, decay, limit)
             capped = safe if support is not None and self.log else None
+            balance = None
             if support is not None:
                 history = _advance_support([optimizer.state[p] for p in params], params, step, support[0], zero_v, mask)
                 if history is not None:
                     safe = supported_update(before, safe, move, *history, step, decay, limit, *support)
+                    if snapshot:
+                        # Keep the same uncorrected displacement for both estimates. Applying the
+                        # ratio to the already limited displacement would compensate twice.
+                        protected = mask | history[0]
+                        standard = safe
+                        safe, ratio = balance_update(
+                            before, standard, move, snapshot[0], history[1], history[2], step, decay, limit, *support, protected
+                        )
+                        if self.log:
+                            balance = standard, ratio, protected
             sizes = [p.numel() for p in params]
             if self.apply:
                 blocks = safe.split(sizes)
@@ -260,9 +358,9 @@ class AdamUpdateBound:
             if not self.log:
                 continue
 
-            self._record(key[:4], params, sizes, zero_v, before, after, safe, mask, move, capped)
+            self._record(key[:4], params, sizes, zero_v, before, after, safe, mask, move, capped, balance)
 
-    def _record(self, key, params, sizes, zero_v, before, after, safe, mask, move, capped):
+    def _record(self, key, params, sizes, zero_v, before, after, safe, mask, move, capped, balance=None):
         scope, step, decay, limit = key
         # Track same-direction streaks separately from alternating exceedances.
         for p in params:
@@ -285,8 +383,12 @@ class AdamUpdateBound:
             updated.append(current)
             extra.append(current.abs().max())
             if capped is not None:
-                changed = (safe != capped) & torch.isfinite(safe) & torch.isfinite(capped)
-                extra.extend([changed.sum(), (changed & ~mask).sum(), torch.linalg.vector_norm(safe.double() - capped)])
+                # Keep the variance-support counters comparable across presets.
+                standard = balance[0] if balance is not None else safe
+                changed = (standard != capped) & torch.isfinite(standard) & torch.isfinite(capped)
+                extra.extend([changed.sum(), (changed & ~mask).sum(), torch.linalg.vector_norm(standard.double() - capped)])
+                if balance is not None:
+                    extra.extend(_balance_metrics(before, safe, applied, decay, balance))
         torch._foreach_copy_(counters, list(torch.stack(updated).split(sizes, dim=1)))
         same = signed.abs()
         # One small device transfer per group. Log counterfactual corrections in observe-only mode too.
@@ -313,6 +415,17 @@ class AdamUpdateBound:
                 row["support_changed"] = row.get("support_changed", 0) + int(extra[1])
                 row["support_continued"] = row.get("support_continued", 0) + int(extra[2])
                 row["support_delta_l2"] = math.hypot(row.get("support_delta_l2", 0.), extra[3])
+                if balance is not None:
+                    reference, distance, low, high, protected, grew, shrank, peak = extra[4:]
+                    self.balance_rows.append(dict(
+                        scope=scope, tensor_step=step, numel=after.numel(), ratio_low=int(low), ratio_high=int(high),
+                        protected=int(protected), enlarged=int(grew), reduced=int(shrank), max_factor=peak,
+                        standard_l2=reference, balance_delta_l2=distance, applied_l2=bounded,
+                    ))
+
+    def take_balance_rows(self, epoch, attempt_step):
+        rows, self.balance_rows = self.balance_rows, []
+        return [dict(epoch=epoch, attempt_step=attempt_step, optimizer_calls_after=self.calls, **row) for row in rows]
 
     def take_rows(self, epoch, attempt_step):
         rows, self.pending = self.pending, []

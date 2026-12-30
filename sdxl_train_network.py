@@ -165,8 +165,9 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
                 metadata["ss_adam_update_bound"] = "te"
             if config.values.get("adam_unet_state_fp32") == "kv_up":
                 metadata["ss_adam_unet_state_fp32"] = "kv_up"
-            if config.values.get("adam_te_preset") == "standard":
-                metadata["ss_adam_te_preset"] = "standard"
+            preset = config.values.get("adam_te_preset", "off")
+            if preset != "off":
+                metadata["ss_adam_te_preset"] = preset
             support = config.values.get("adam_variance_support", "off")
             if support != "off":
                 metadata["ss_adam_variance_support"] = support

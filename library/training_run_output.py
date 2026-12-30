@@ -41,6 +41,7 @@ class RunOutput:
         from library.dq_auto import EMA_BETA
         from library.group_loss import GroupLossObserver
         from library.lora_rank_stats import RankObserver
+        from library.maruo_training_config import adam_balance_scopes
 
         v = config.values
         if v["rank_log"]:
@@ -56,6 +57,7 @@ class RunOutput:
                   "opportunity": self.opportunity is not None,
                   "adam_bound": v.get("adam_update_bound_log", False),
                   "adam_adjustment": v.get("adam_update_bound_log", False),
+                  "adam_balance": v.get("adam_update_bound_log", False) and bool(adam_balance_scopes(v)),
                   "dq": dq is not None and v["dq_delta_log"], "dq_auto": auto is not None, "promote": promote}
         self.writer = RunCsvWriter(self.run, [k for k, enabled in active.items() if enabled],
                                    expected_modules_by_scope={"unet": self.rank.module_names} if self.rank else {})
