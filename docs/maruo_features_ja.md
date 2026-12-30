@@ -14,7 +14,7 @@
 --optimizer_type AdamW8bitFast --adam_te_preset balanced_te2 --report_after_training
 ```
 
-従来と同じ補正に戻すときは `--adam_te_preset standard` を使います。プリセットの既定値は引き続き `off` です。`balanced_both` と `balanced_te1` はTE1への効果を比べるために選べます。[選択表と適用条件](maruo_training_features_ja.md#adam-te-preset) ／ [数値と画像で調べた結果](reports/balanced_te_sdxl_ja.md) ／ [従来の補正の根拠](reports/adamw8bit_sdxl_ja.md)
+従来と同じ補正に戻すときは `--adam_te_preset standard` を使います。プリセットの既定値は引き続き `off` です。`balanced_both` と `balanced_te1` はTE1への効果を比べるために選べます。[TE1・TE2別の補正一覧と `standard` の内訳](maruo_training_features_ja.md#adam-te-preset) ／ [数値と画像で調べた結果](reports/balanced_te_sdxl_ja.md) ／ [従来の補正の根拠](reports/adamw8bit_sdxl_ja.md)
 
 U-Netの交差注意でK・VのLoRA出力側だけAdamの履歴をFP32にする[実験用設定](maruo_training_features_ja.md#adam-unet-kv)は、別に `--adam_unet_state_fp32 kv_up` を追加します。プリセットだけでは無効です。
 

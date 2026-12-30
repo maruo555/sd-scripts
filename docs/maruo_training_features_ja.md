@@ -87,32 +87,40 @@ LRが0のグループはoptimizerの更新から外れます。すでに取り�
 
 <a id="adam-te-preset"></a>
 
-### TEの設定をまとめて指定する
+### `--adam_te_preset` の補正と適用先
 
-新規の比較には `balanced_te2` を推奨します。まず `standard` と同じ6項目で両方のテキストエンコーダーを保護し、TE2にだけ[双方向補正](#adam-te-balanced)を加えます。従来の条件を使う場合は `standard` のままで構いません。
+**`balanced_te2` ＝ 両TEの `standard` ＋ TE2だけの[双方向補正](#adam-te-balanced)**
+
+`--adam_te_preset balanced_te2` だけで `standard` の全6項目が有効になります。TE1は従来どおりです。TE2ではさらに、8bitの記録誤差で大きくなりすぎた更新を縮め、小さくなりすぎた更新を補います。
 
 ```text
 --optimizer_type AdamW8bitFast --adam_te_preset balanced_te2 --report_after_training
 ```
 
-| `--adam_te_preset` | 両TEに共通の6項目 | 双方向補正を加える対象 | 使い分け |
+個別指定で上書きしない場合の補正を、テキストエンコーダー（TE1・TE2）ごとに示します。
+
+| `--adam_te_preset` | TE1の補正 | TE2の補正 | 使い分け |
 |---|---|---|---|
-| `off`（既定） | 個別指定のみ | なし | 従来の未指定時と同じ |
-| `standard` | 有効 | なし | 従来の補正を再利用する場合や比較の基準 |
-| `balanced_te2` | 有効 | TE2 | 推奨。TE1は従来の補正を維持 |
-| `balanced_both` | 有効 | TE1・TE2 | TE1への追加効果を調べる場合 |
-| `balanced_te1` | 有効 | TE1 | 補正するTEを入れ替えて比べる場合 |
+| `off`（既定） | なし | なし | プリセットを使わず、必要な項目だけを個別指定 |
+| `standard` | `standard` | `standard` | 従来の補正。比較の基準 |
+| **`balanced_te2`（推奨）** | `standard` | **`standard` ＋ 双方向補正** | TE2だけに追加 |
+| `balanced_both` | `standard` ＋ 双方向補正 | `standard` ＋ 双方向補正 | 両TEに追加して比較 |
+| `balanced_te1` | `standard` ＋ 双方向補正 | `standard` | TE1だけに追加して比較 |
 
-`off` 以外のプリセットは、次の6項目をまとめて設定します。どちらのTEにも学習可能な8bit状態が必要です。1プロセス、1画像、勾配蓄積1で使います。
+#### `standard` の内訳
 
-| 項目 | 値 | 処理 |
-|---|---|---|
-| `--adam_update_bound` | `te` | TEの更新量を要素ごとの上限に収める |
-| `--adam_variance_support` | `te` | 両TEで、二次履歴が消えた成分を補助する |
-| `--adam_te1_share_limit` | `0.98` | TE1の対象勾配の占有率を98%に制限する |
-| `--adam_te2_share_limit` | `0.93` | TE2の対象勾配の占有率を93%に制限する |
-| `--adam_update_bound_log` | 有効 | 補正前の提案と継続補助・占有率制限の動作を記録する |
-| `--opportunity_log` | 有効 | 画像ごとのtimestepと更新の採否を記録する |
+`standard` と3種類の `balanced` は、**更新上限・継続補助・占有率制限**と2種類のログを共通で有効にします。占有率制限は最初の16更新を記録した後、TEごとに判定します。
+
+| 項目 | 適用先 | 設定 | 処理 |
+|---|---|---|---|
+| [更新上限](#adam-update-bound) | TE1・TE2 | `--adam_update_bound te` | 重みの移動量を要素ごとの上限に収める |
+| [継続補助](#adam-variance-support) | TE1・TE2 | `--adam_variance_support te` | 8bitの二次履歴が消えた成分をFP32の控えで補う |
+| [占有率制限](#adam-share-limit) | TE1 | `--adam_te1_share_limit 0.98` | 今回の勾配の占有率を最大98%に制限する |
+| [占有率制限](#adam-share-limit) | TE2 | `--adam_te2_share_limit 0.93` | 今回の勾配の占有率を最大93%に制限する |
+| [Adamの診断ログ](#adam-diagnostics) | TE1・TE2 | `--adam_update_bound_log` | 従来の補正を記録し、双方向補正を使う場合はその対象分も記録する |
+| [画像別ログ](#opportunity) | 各画像 | `--opportunity_log` | timestepと更新の採否を記録する |
+
+`off` 以外のプリセットには、両TEに学習可能な8bit状態が必要です。1プロセス、1画像、勾配蓄積1で使います。
 
 - 既定の `--adam_te_preset off` は個別指定だけを使います。プリセットと併用した個別指定は、引数の並びにかかわらず優先されます。学習設定TOMLでも個別の値を優先します。
 - 例として `--adam_te_preset standard --adam_te2_share_limit 0.97 --no-opportunity_log` はTE2の上限を97%に変更し、画像別ログを省きます。双方向補正を含むAdamのログを省くには `--no-adam_update_bound_log` を追加します。
@@ -210,6 +218,8 @@ Guardian は勾配を見て更新全体を見送ります。この機能は実�
 - `over_count` は補正前に超過した要素数です。割合は全行の `over_count` の合計を `numel` の合計で割ります。`max_ratio` は上限に対する最大倍率、`max_streak` と `max_same_direction` は同じ成分での最長連続回数と同方向の最長連続回数です。
 - `prior_m_only_codes` は超過成分のうち直前の `m` のコードが非ゼロで `v` のコードがゼロだった数です。`correction_l2` は補正による変化の大きさです。ログを有効にすると統計計算と GPU からの転送が増えます。
 
+<a id="adam-variance-support"></a>
+
 #### TE の二次モーメントの継続補助
 
 ```text
@@ -226,13 +236,15 @@ Guardian は勾配を見て更新全体を見送ります。この機能は実�
 
 `--adam_update_bound_log` の超過数・連続数は引き続き補正前の集計です。`bounded_l2` と `correction_l2` は継続補助を含む結果を使います。超過数から補助の適用数は求められません。FP32 の Adam との一致や生成品質の改善は保証しません。
 
+<a id="adam-share-limit"></a>
+
 #### 1回の勾配が各 TE の二次モーメントに占める割合を制限する
 
 ```text
 --optimizer_type AdamW8bitFast --adam_update_bound te --adam_variance_support te --adam_te1_share_limit 0.99 --adam_te2_share_limit 0.99
 ```
 
-大きな勾配の二乗が長く残ると、その後の画像への反応が弱くなる場合があります。`--adam_te1_share_limit` と `--adam_te2_share_limit` はそれぞれ TE1、TE2 用です。省略した側は無効。上限には 0 より大きく 1 未満の値を指定し、`--adam_update_bound te` と併用します。継続補助は独立に選択できます。0.99 は実験例です。
+大きな勾配の二乗が長く残ると、その後の画像への反応が弱くなる場合があります。`--adam_te1_share_limit` と `--adam_te2_share_limit` はそれぞれ TE1、TE2 用です。[プリセット](#adam-te-preset)が `off` の場合、省略した側の制限は無効です。`standard` と各 `balanced` では、省略した側にプリセットの上限が残ります。上限には 0 より大きく 1 未満の値を指定し、`--adam_update_bound te` と併用します。継続補助は独立に選択できます。0.99 は実験例です。
 
 対象はその回に勾配がある各 TE の blockwise 8bit テンソルです。TE1 と TE2 は別々に集計・判定します。各テンソルの最初の16更新は記録だけ行います。学習率ゼロで Adam が動いた回も含め、Guardian や AMP が見送った回は除きます。
 

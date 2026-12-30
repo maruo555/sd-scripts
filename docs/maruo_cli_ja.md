@@ -58,7 +58,7 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 
 | 引数 | 型・選択肢 | 省略時 | 効果・条件 |
 | --- | --- | --- | --- |
-| `--adam_te_preset` | `off` / `standard` / `balanced_te2` / `balanced_both` / `balanced_te1` | `off` | `AdamW8bitFast` 専用。[共通の6項目](maruo_training_features_ja.md#adam-te-preset)は個別の明示値を優先。`balanced_te2` は従来の補正にTE2の双方向補正を追加。両TE版・TE1版は比較用。optimizer・K/V・提示順・診断HTMLは別指定。 |
+| `--adam_te_preset` | `off` / `standard` / `balanced_te2` / `balanced_both` / `balanced_te1` | `off` | `AdamW8bitFast` 専用。[TE1・TE2別の補正一覧と共通の6項目](maruo_training_features_ja.md#adam-te-preset)。`balanced_te2` は両TEの `standard` にTE2だけの双方向補正を追加。個別の明示値を優先。両TE版・TE1版は比較用。optimizer・K/V・提示順・診断HTMLは別指定。 |
 | `--adam_unet_state_fp32` | `off` / `kv_up` | `off` | `AdamW8bitFast` でU-Netの交差注意K/VのLoRA出力側に限り、Adamの両履歴をFP32にする。[対象とメモリ](maruo_training_features_ja.md#adam-unet-kv) |
 | `--adam_update_bound` | `off` / `te` | `off` | `te` でTE1・TE2の8bit状態のLoRAに更新上限を適用。`AdamW8bitFast` 専用。[条件](maruo_training_features_ja.md#adam-update-bound) |
 | `--adam_variance_support` | `off` / `te1` / `te2` / `te` | `off` | 継続補助。上限超過後、二次履歴がゼロのままの成分にFP32の履歴を利用。`te` は両方。要 `--adam_update_bound te`。双方向補正には対象TEの継続補助が必須。 |
