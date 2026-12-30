@@ -6,10 +6,10 @@
 |---|---:|
 | 変更した本家ソース／日本語README／Git・校正設定 | 12件／1件／2件 |
 | 追加した実行用ソース・画面 | 80件 |
-| 追加したテスト・検証コード | 64件 |
-| 追加した文書（本一覧・テスト手順を含む） | 8件 |
+| 追加したテスト・検証コード | 66件 |
+| 追加した文書（本一覧・テスト手順を含む） | 9件 |
 | 追加したテスト用固定データ・依存環境・ライセンス | 6件 |
-| **合計** | **173件** |
+| **合計** | **176件** |
 
 - [変更した本家ファイル](#upstream-changes)
 - [追加した実行用ソース・画面](#runtime-files)
@@ -28,9 +28,9 @@
 | [networks/lora.py](../networks/lora.py) | LoRAの対象層とLR、重みの読込・生成、DQのforwardへの接続。 |
 | [sdxl_gen_img.py](../sdxl_gen_img.py) | 生成時のTE1・TE2・UNet別強度、LBW、動的プロンプトを接続。 |
 | [library/args.py](../library/args.py) | 独自optimizerの引数案内と、設定ファイルを読み込んだ後の引数の再解析。 |
-| [library/config_util.py](../library/config_util.py) | dataset設定にsubsetのgroupを追加し、倍率・バッチ等の実効値を検査。 |
+| [library/config_util.py](../library/config_util.py) | subsetのgroup、画像提示順専用seedの受け渡し、倍率・バッチ等の実効値の検査。 |
 | [library/subset.py](../library/subset.py) | 各形式のsubsetにgroupを保持。 |
-| [library/dataset.py](../library/dataset.py) | promoteの採点用class tokensと、画像別ログ用の読込位置を必要な場合にだけバッチへ渡す。 |
+| [library/dataset.py](../library/dataset.py) | 画像提示順専用のsampler。promoteの採点用class tokensと、画像別ログ用の読込位置を必要な場合にだけバッチへ渡す。 |
 | [library/controlnet_dataset.py](../library/controlnet_dataset.py) | ControlNetのsubsetから内部のDreamBoothデータセットへgroupを引き継ぐ。 |
 | [library/optimizer.py](../library/optimizer.py) | AdamW8bitFastとAdamWBnbの生成を本家のoptimizer選択に接続。 |
 | [library/sdxl_original_unet.py](../library/sdxl_original_unet.py) | strict時のnorm・attentionの演算精度と、拡散時刻埋め込みのfreq shiftを適用。 |
@@ -52,11 +52,11 @@
 | ファイル | 役割 |
 |---|---|
 | [library/maruo_training_config.py](../library/maruo_training_config.py) | 独自CLIとTOMLの既定値・優先順・組合せを解決する。 |
-| [library/sdxl_lora_training.py](../library/sdxl_lora_training.py) | SDXL LoRAの学習1回分の状態を持ち、勾配の計算後にGuardian、更新の試行後にDQの集計、epoch末の定期保存後にpromoteを呼ぶ。重みとログをその回のrunに結び付ける。 |
+| [library/sdxl_lora_training.py](../library/sdxl_lora_training.py) | SDXL LoRAの学習1回分の状態を持ち、勾配の計算後にGuardian、更新の試行後にDQの集計、epoch末の定期保存後にpromoteを呼ぶ。TE補正の接続、画像順の照合、重みとログのrunへの記録を担当する。 |
 | [library/sdxl_training_options.py](../library/sdxl_training_options.py) | strict有効時、fp16入力のLayerNorm・空間GroupNorm・attentionのsoftmaxをfp32で計算し、元の型に戻す。 |
 | [library/te_training.py](../library/te_training.py) | TE1・TE2の各MLPからfc1・fc2を選び、旧LoRAを初期重みとして読み込む際にキーと倍率を照合する。 |
 | [library/adamw8bit_fast.py](../library/adamw8bit_fast.py) | bitsandbytesの更新処理の同期をまとめ、標準経路への切替も扱う。 |
-| [library/adam_update_bound.py](../library/adam_update_bound.py) | TEの8bit状態に対するAdam更新上限、継続補助、要素別の連続回数を扱う。 |
+| [library/adam_update_bound.py](../library/adam_update_bound.py) | TEの8bit状態に対するAdam更新上限、継続補助、双方向補正、要素別の連続回数を扱う。 |
 | [library/adam_gradient_share.py](../library/adam_gradient_share.py) | TE別の勾配の二乗和の履歴、占有率の観測と制限を扱う。 |
 | [library/adam_unet_state.py](../library/adam_unet_state.py) | 交差注意K・VのLoRA出力側を選び、Adamの履歴をFP32に設定。 |
 | [library/adamw_bnb.py](../library/adamw_bnb.py) | 高い8bit切替閾値で使用するAdamWとその状態精度を定義する。 |
@@ -88,9 +88,9 @@
 | [library/training_run.py](../library/training_run.py) | runフォルダを確保し、run ID・索引・状態を管理する。 |
 | [library/training_settings.py](../library/training_settings.py) | 要求・実効設定とGitリビジョン・依存環境の照合情報をrunに保存。 |
 | [library/training_run_weights.py](../library/training_run_weights.py) | runの保存先を解決し、保存した重みの役割・epoch到達位置・世代整理の結果を索引に登録する。実効保存間隔は共通trainerが解決する。 |
-| [library/lora_run_schema.py](../library/lora_run_schema.py) | 9種類のCSVの列、型、変換規則を定義する。 |
+| [library/lora_run_schema.py](../library/lora_run_schema.py) | 10種類のCSVの列、型、変換規則を定義する。 |
 | [library/training_diagnostics.py](../library/training_diagnostics.py) | 各観測をrunのCSVに書き出す。 |
-| [library/training_run_output.py](../library/training_run_output.py) | 学習ループからrunの作成・観測・出力確定を呼び出す。 |
+| [library/training_run_output.py](../library/training_run_output.py) | 学習ループからrunの作成・観測・出力確定を呼び出し、設定に応じたCSVを選ぶ。 |
 | [library/training_run_control.py](../library/training_run_control.py) | run controlのコマンド処理とサンプル生成の前後で、Pythonの乱数状態を保存・復元する。 |
 | [library/training_run_report.py](../library/training_run_report.py) | 学習終了後、指定されたrunの診断を別プロセスで起動する。 |
 
@@ -119,8 +119,8 @@
 | [tools/lora_run_reader.py](../tools/lora_run_reader.py) | runの索引・設定・CSV・重みを読んで、同じrunのものか照合する。 |
 | [tools/lora_run_metrics.py](../tools/lora_run_metrics.py) | CSV整理で移した68項目を設定と観測値から復元する。 |
 | [tools/make_lora_diagnostic_report.py](../tools/make_lora_diagnostic_report.py) | runを選び、診断を生成するコマンドの入口。 |
-| [tools/lora_diagnostic_analysis.py](../tools/lora_diagnostic_analysis.py) | 9種類のCSVの診断集計をまとめる。 |
-| [tools/lora_diagnostic_adam.py](../tools/lora_diagnostic_adam.py) | TEの上限・継続補助・占有率をまとめる。 |
+| [tools/lora_diagnostic_analysis.py](../tools/lora_diagnostic_analysis.py) | 10種類のCSVの診断集計をまとめる。 |
+| [tools/lora_diagnostic_adam.py](../tools/lora_diagnostic_adam.py) | TEの上限・継続補助・占有率と双方向補正の縮小・拡大を集計する。 |
 | [tools/lora_diagnostic_inspection.py](../tools/lora_diagnostic_inspection.py) | 提示ごとの勾配とTEの占有率履歴を既存ログから集計する。 |
 | [tools/lora_diagnostic_dq.py](../tools/lora_diagnostic_dq.py) | scopeと倍率を考慮し、通常DQ・自動DQの観測を集計する。 |
 | [tools/lora_diagnostic_rank.py](../tools/lora_diagnostic_rank.py) | rankの集計とヒートマップ用の値を作る。 |
@@ -161,16 +161,17 @@
 
 ## 3. 追加したテスト・検証コード
 
-追加した検証コード64件の内訳は、pytest用58件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
+追加した検証コード66件の内訳は、pytest用60件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
 
 自動テストは合成入力や一時ファイルを使う。手動試験では、重みの読戻しにはSDXLモデルとLoRA、Guardianの更新順の確認にはモデルとデータセット、診断の再生成には完走したrunを実行者が指定する。小さなLoRAの更新比較には合成テンソルを使う。
 
-### 学習・optimizer・DQの回帰テスト（28件）
+### 学習・optimizer・DQの回帰テスト（30件）
 
 | ファイル | 役割 |
 |---|---|
 | [tests/migration/test_config.py](../tests/migration/test_config.py) | 独自CLI・TOMLの優先順位、既定値、固定倍率・自動倍率等の設定と不正入力を検査。 |
 | [tests/migration/test_dataset_options.py](../tests/migration/test_dataset_options.py) | datasetのgroup継承、実効倍率、batchや対象データの制約。 |
+| [tests/migration/test_image_shuffle.py](../tests/migration/test_image_shuffle.py) | 画像提示順の乱数の独立性、繰り返し数、epochの先頭、従来動作の維持。 |
 | [tests/migration/test_te_training.py](../tests/migration/test_te_training.py) | TE1/TE2のFC選択・LR・既存重み・dropout。 |
 | [tests/migration/test_lora_factory.py](../tests/migration/test_lora_factory.py) | LoRA生成時・学習時の重み読込とインスタンス間の独立。 |
 | [tests/migration/test_sdxl_precision.py](../tests/migration/test_sdxl_precision.py) | strict時のnorm・attentionの演算精度と勾配。実CUDAの経路も含む。 |
@@ -185,6 +186,7 @@
 | [tests/migration/test_noise_order.py](../tests/migration/test_noise_order.py) | ノイズ抽選とTEの処理順、乱数列と保存情報の確認。 |
 | [tests/migration/test_adam_update_bound.py](../tests/migration/test_adam_update_bound.py) | TEのAdam更新上限・状態精度・境界値、観測だけの場合の動作を確認。 |
 | [tests/migration/test_adam_variance_support.py](../tests/migration/test_adam_variance_support.py) | 継続補助の対象判定と丸めの境界を検証。 |
+| [tests/migration/test_adam_balance.py](../tests/migration/test_adam_balance.py) | 双方向補正の対象、8bitの復元、丸め境界、更新回数、Adam履歴とログの独立性を確認。 |
 | [tests/migration/test_adam_gradient_share.py](../tests/migration/test_adam_gradient_share.py) | TEごとの占有率判定と勾配の復元を検証。 |
 | [tests/migration/test_adam_unet_state.py](../tests/migration/test_adam_unet_state.py) | K・V出力側は32bit Adam、ほかは従来の更新と一致することを確認。 |
 | [tests/migration/test_adam_diagnostics.py](../tests/migration/test_adam_diagnostics.py) | Adamの任意ログ・診断の集計と学習への非干渉を検証。 |
@@ -260,6 +262,7 @@
 | [docs/maruo_tools_ja.md](maruo_tools_ja.md) | 診断・density・画像生成／比較・台帳・tokenizerの操作ガイド。 |
 | [docs/maruo_features_ja.md](maruo_features_ja.md) | WindowsでのTritonの任意導入、量子化方式の使い分け、学習CLIに渡す設定例。 |
 | [docs/reports/adamw8bit_sdxl_ja.md](reports/adamw8bit_sdxl_ja.md) | TEの補正とK/Vの履歴精度を選んだ根拠、数値実験と適用範囲。 |
+| [docs/reports/balanced_te_sdxl_ja.md](reports/balanced_te_sdxl_ja.md) | 画像提示順の切り分け、TE2の双方向補正、目隠し評価と採用を見送った方式。 |
 | [docs/migration/MIGRATION_PLAN.md](migration/MIGRATION_PLAN.md) | 移植元と本家の基準、選択移植時の設計判断・検証範囲を記録。 |
 | [tests/migration/README.md](../tests/migration/README.md) | 個人のデータセットを必要としない回帰テストと、任意の手動試験の手順。 |
 | [docs/maruo_file_inventory_ja.md](maruo_file_inventory_ja.md) | 本一覧。初回の公開構成と以後のファイルの変更を記録。 |

@@ -28,9 +28,18 @@ ADAM_TE_STANDARD = {
     "opportunity_log": True,
 }
 
+ADAM_BALANCE_SCOPES = {
+    "balanced_te2": ("te2",),
+    "balanced_both": ("te1", "te2"),
+    "balanced_te1": ("te1",),
+}
+
 SCOPES = ("unet", "te", "both")
 AUTO_PRESETS = ("default", "clip_rate_high", "clip_rate_high_narrow", "clip_rate_mid", "clip_rate_low", "clip_rate_low_auto")
 OPTIONS = {
+    "image_shuffle_seed": Option(
+        int, None, "Isolate training image order from other RNG users (batch size 1). Omit for legacy shuffling.",
+    ),
     "text_encoder_lr1": Option(float, None, "SDXL TE1 base learning rate"),
     "text_encoder_lr2": Option(float, None, "SDXL TE2 base learning rate"),
     "te_mlp_fc_only": Option(bool, False, "Train TE MLP fc1/fc2 LoRA layers"),
@@ -41,8 +50,10 @@ OPTIONS = {
     ),
     "downscale_freq_shift": Option(bool, False, "Use SDXL diffusion timestep frequency shift 1"),
     "adam_te_preset": Option(
-        str, "off", "TE update protection, share limits and both training logs. Explicit options take precedence.",
-        ("off", "standard"),
+        str, "off", "Default off. standard enables TE protection and logs. Recommended balanced_te2 also "
+        "corrects the TE2 update using FP32 variance. balanced_te1 and balanced_both select alternative "
+        "targets for comparison. Explicit options take precedence.",
+        ("off", "standard", *ADAM_BALANCE_SCOPES),
     ),
     "adam_unet_state_fp32": Option(
         str, "off", "Keep FP32 AdamW8bitFast moments for U-Net cross-attention K/V LoRA up weights",
@@ -117,6 +128,10 @@ OPTIONS = {
 }
 
 
+def adam_balance_scopes(values):
+    return ADAM_BALANCE_SCOPES.get(values.get("adam_te_preset"), ())
+
+
 def add_training_arguments(parser):
     group = parser.add_argument_group("SDXL LoRA extensions")
     for key, option in OPTIONS.items():
@@ -132,6 +147,10 @@ def add_training_arguments(parser):
 
 # These keys are known old options. Other tools and dataset TOMLs have their own schemas.
 _RETIRED_GROUPS = {
+    # The upstream TOML loader keeps unknown keys, so an experiment could otherwise run silently without them.
+    "remove this experimental option or use the research branch": (
+        "adam_first_epoch", "adam_history_d", "adam_te1_history_factor", "adam_te2_history_factor",
+    ),
     "use common/individual TE learning rates; both encoders are selected by default": (
         "network_te_train_targets", "te1_lr_warmup_steps", "te2_lr_warmup_steps", "te1_freeze_at", "te2_freeze_at", "te_lr_after",
     ),
@@ -166,6 +185,7 @@ RETIRED = {key: reason for reason, keys in _RETIRED_GROUPS.items() for key in ke
 
 # Add a feature only after its training entry point has been connected and verified.
 WIRED_FEATURES = frozenset({
+    "image_shuffle_seed",
     "adam_unet_state_fp32",
     "dq_triton", "optimizer_bnb", "optimizer_fast", "averaging", "te_lr", "te_mlp_fc_only",
     "noise_before_text_encoder", "downscale_freq_shift", "strict_norms", "dq", "dq_auto",
@@ -248,6 +268,8 @@ def _te_lrs(args, values):
 
 
 def _validate_ranges(v):
+    if v["image_shuffle_seed"] is not None and not 0 <= v["image_shuffle_seed"] < 2**32:
+        raise ValueError("--image_shuffle_seed must be an integer in [0, 4294967295]")
     for key in ("avg_begin", "dq_delta_begin"):
         if not 0 <= v[key] <= 1:
             raise ValueError(f"--{key}: expected a fraction in [0,1], got {v[key]}")
@@ -286,9 +308,11 @@ def resolve_training_config(args):
         reject_retired(key, getattr(args, "config_file", None) or "training arguments")
     requested = {key: getattr(args, key) for key in OPTIONS if hasattr(args, key)}
     values = {key: _value(key, requested[key], opt) if key in requested else opt.default for key, opt in OPTIONS.items()}
-    if values["adam_te_preset"] == "standard":
+    if values["adam_te_preset"] != "off":
         values.update({k: v for k, v in ADAM_TE_STANDARD.items() if k not in requested})
     _validate_ranges(values)
+    if values["image_shuffle_seed"] is not None and getattr(args, "dataset_class", None):
+        raise ValueError("--image_shuffle_seed requires a built-in dataset, not --dataset_class")
     if values["opportunity_log"]:
         if getattr(args, "gradient_accumulation_steps", 1) != 1 or getattr(args, "deepspeed", False):
             raise ValueError("--opportunity_log requires --gradient_accumulation_steps 1 without DeepSpeed")
@@ -322,6 +346,9 @@ def resolve_training_config(args):
         if opt_name != "adamw8bitfast" or getattr(args, "network_train_text_encoder_only", False):
             raise ValueError("--adam_unet_state_fp32 requires AdamW8bitFast and trainable U-Net LoRA")
     support = values["adam_variance_support"]
+    for scope in adam_balance_scopes(values):
+        if support not in (scope, "te"):
+            raise ValueError(f"--adam_te_preset {values['adam_te_preset']} requires {scope.upper()} variance support")
     if support != "off" and values["adam_update_bound"] != "te":
         raise ValueError(f"--adam_variance_support {support} requires --adam_update_bound te")
     for key in ("adam_te1_share_limit", "adam_te2_share_limit"):
@@ -340,6 +367,7 @@ def resolve_training_config(args):
     if values["avg_cp"] and opt_name not in ("adamw8bit", "adamw8bitfast", "adamwbnb"):
         raise ValueError("--avg_cp requires AdamW8bit, AdamW8bitFast or AdamWBnb")
     training = {
+        "image_shuffle_seed": values["image_shuffle_seed"] is not None,
         "adam_unet_state_fp32": values["adam_unet_state_fp32"] == "kv_up",
         "adam_update_bound": values["adam_update_bound"] == "te",
         "adam_variance_support": support != "off",

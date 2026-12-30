@@ -8,7 +8,8 @@ from library.adam_update_bound import AdamUpdateBound
 from library.training_diagnostics import RunCsvWriter
 from library.training_run import TrainingRun
 from library.training_settings import save_settings
-from tools.lora_diagnostic_adam import analyze_adam_adjustment
+from tools.lora_diagnostic_adam import analyze_adam_adjustment, analyze_adam_balance
+from tools.lora_diagnostic_display import render_adam_bound
 from tools.lora_report_publication import HTML_PATH, read_published_report
 from tools.lora_run_reader import RunReader
 from tools.make_lora_diagnostic_report import Options, generate_report
@@ -179,3 +180,33 @@ def test_report_with_both_streams_and_no_opportunity_log(tmp_path):
     for section in ("adam_bound", "adam_support", "adam_share"):
         assert html.count(f"id='charts-{section}'") == 1
         assert f"id='section-{section}'" not in html
+
+
+def test_balance_table_distinguishes_absent_and_empty_streams():
+    assert render_adam_bound(None) == ""
+    empty = dict(analyze_adam_balance([]), status="complete")
+    html = render_adam_bound(None, balance=empty)
+    assert "集計できる行がありません" in html and "変更率" not in html
+
+
+def test_balance_stream_separates_directions_and_filters_impossible_records(tmp_path):
+    run = TrainingRun.create(tmp_path, "synthetic", 1)
+    save_settings(run, {}, resolved={})
+    writer = RunCsvWriter(run, ["adam_balance"])
+    item = dict(epoch=1, attempt_step=2, optimizer_calls_after=2, tensor_step=2, scope="te2", numel=10,
+                ratio_low=3, ratio_high=4, enlarged=2, reduced=3, protected=1, max_factor=1.24,
+                standard_l2=3., balance_delta_l2=.3, applied_l2=2.8)
+    writer.append("adam_balance", [item, dict(item, numel=20, max_factor=1.25, standard_l2=4., balance_delta_l2=.4),
+                                   dict(item, protected=9), dict(item, max_factor=1.26), dict(item, enlarged=-1),
+                                   dict(item, ratio_low=0, ratio_high=0)])
+    assert writer.close()
+    run.finish("completed", "complete")
+    generate_report(run, Options(skip_lora_analysis=True))
+    report, error = read_published_report(RunReader(run.directory))
+    assert not error
+    group, = report["adam_balance"]["groups"]
+    assert report["adam_balance"]["omitted"] == 4
+    assert group["numel"] == 30 and group["changed_pct"] == pytest.approx(100 / 3)
+    assert group["enlarged"] == 4 and group["reduced"] == 6 and group["max_factor"] == 1.25
+    assert group["distance_pct"] == pytest.approx(10)
+    assert "balanced の双方向補正" in (run.directory / HTML_PATH).read_text(encoding="utf-8")

@@ -434,6 +434,29 @@ class AugHelper:
         return self.color_aug if use_color_aug else None
 
 
+class ImageShuffle(NamedTuple):
+    """Shared epoch counter and independent training image seed for batch-size-one runs."""
+
+    seed: int
+    epoch: Any  # multiprocessing.Value, shared with the trainer and collator
+
+
+class ImageShuffleSampler(torch.utils.data.Sampler):
+    def __init__(self, size: int, shuffle: ImageShuffle):
+        self.size = size
+        self.shuffle = shuffle
+
+    def __len__(self):
+        return self.size
+
+    def __iter__(self):
+        # Key by both values, so adjacent seeds aren't just the same sequence shifted by an epoch.
+        # Opening a second iterator (e.g. for inspection) must not advance the next shuffle.
+        indices = list(range(self.size))
+        random.Random(f"image-order-v1:{self.shuffle.seed}:{self.shuffle.epoch.value}").shuffle(indices)
+        return iter(indices)
+
+
 class BaseDataset(torch.utils.data.Dataset):
     def __init__(
         self,
@@ -471,6 +494,7 @@ class BaseDataset(torch.utils.data.Dataset):
         self.current_step: int = 0
         self.max_train_steps: int = 0
         self.seed: int = 0
+        self.image_shuffle: Optional[ImageShuffle] = None
 
         # inpainting
         self.train_inpainting = train_inpainting
@@ -548,6 +572,9 @@ class BaseDataset(torch.utils.data.Dataset):
         self.seed = seed
 
     def set_current_epoch(self, epoch):
+        if self.image_shuffle is not None:
+            self.current_epoch = epoch
+            return
         if not self.current_epoch == epoch:  # epochが切り替わったらバケツをシャッフルする
             if epoch > self.current_epoch:
                 logger.info("epoch is incremented. current_epoch: {}, epoch: {}".format(self.current_epoch, epoch))
@@ -832,7 +859,13 @@ class BaseDataset(torch.utils.data.Dataset):
             for batch_index in range(batch_count):
                 self.buckets_indices.append(BucketBatchIndex(bucket_index, self.batch_size, batch_index))
 
-        self.shuffle_buckets()
+        if self.image_shuffle is None:
+            self.shuffle_buckets()
+        else:
+            # With one image per index the sampler alone can permute all repeats.
+            # Keep the same index -> image mapping in every worker and every epoch.
+            for bucket in self.bucket_manager.buckets:
+                bucket.sort(key=str)
         self._length = len(self.buckets_indices)
 
     def shuffle_buckets(self):
@@ -1153,6 +1186,9 @@ class BaseDataset(torch.utils.data.Dataset):
         return self._length
 
     def __getitem__(self, index):
+        if self.image_shuffle is not None:
+            # The collator only sees the epoch *after* fetching the first sample.
+            self.current_epoch = self.image_shuffle.epoch.value
         bucket = self.bucket_manager.buckets[self.buckets_indices[index].bucket_index]
         bucket_batch_size = self.buckets_indices[index].bucket_batch_size
         image_index = self.buckets_indices[index].batch_index * bucket_batch_size

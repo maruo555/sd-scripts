@@ -1,10 +1,10 @@
 # SDXL LoRA 独自CLIリファレンス
 
-SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数58種とその否定形5種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
+SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数60種とその否定形6種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
 
-**このページの索引**　[独自学習引数58種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
+**このページの索引**　[独自学習引数60種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
 
-[Adamの補正対象と設定値を選んだ根拠](reports/adamw8bit_sdxl_ja.md)では、同じ勾配で計算をやり直した結果と、実学習を比較した結果を分けています。
+[TE2の双方向補正を推奨する理由と比較結果](reports/balanced_te_sdxl_ja.md) ／ [従来の更新上限とK/Vの検証](reports/adamw8bit_sdxl_ja.md)
 
 ## 変更箇所の見取り図
 
@@ -13,10 +13,12 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 | TE1・TE2の学習層と学習率を分ける | `sdxl_train_network.py` の `--te_mlp_fc_only`、TE別LR | [TEの対象と学習率](maruo_training_features_ja.md#encoders) |
 | 旧版との比較でノイズ生成とTEの処理順を合わせる | `--noise_before_text_encoder`（検証用） | [旧版との比較](maruo_training_features_ja.md#noise-order) |
 | UNetのfp16演算を安定させる、拡散時刻の埋め込みを変える | `--fp16_safe_norms_mode`、`--downscale_freq_shift` | [SDXL UNet](maruo_training_features_ja.md#unet) |
-| 両TEの上限・継続補助・占有率制限と2つのログをまとめる | `--adam_te_preset standard` | [6項目と個別指定の優先順](maruo_training_features_ja.md#adam-te-preset) |
+| 両TEを保護し、TE2の動きすぎ・動かなさすぎを補う（推奨） | `--adam_te_preset balanced_te2` | [双方向補正の条件](maruo_training_features_ja.md#adam-te-balanced) |
+| 従来の更新上限・継続補助・占有率制限とログをまとめる | `--adam_te_preset standard` | [6項目と個別指定の優先順](maruo_training_features_ja.md#adam-te-preset) |
 | U-Netの交差注意K・VのLoRA出力側だけAdam履歴をFP32にする | `--adam_unet_state_fp32 kv_up` | [実験用の対象範囲とメモリ](maruo_training_features_ja.md#adam-unet-kv) |
 | TEの8bit更新で上限を超えた成分を抑える | `--adam_update_bound te`、`--adam_update_bound_log` | [TE限定の理由・上限の計算](maruo_training_features_ja.md#adam-update-bound) |
 | 画像ごとのtimestepと更新機会を調べる | `--opportunity_log` | [画像別の記録](maruo_training_features_ja.md#opportunity) |
+| 比較する学習で画像の提示順をそろえる | `--seed 39 --image_shuffle_seed 39` | [提示順専用の乱数](maruo_training_features_ja.md#image-shuffle) |
 | optimizerを選び、勾配に応じて更新を見送る | `--optimizer_type`、`--grad_norm_mode` | [optimizer](maruo_training_features_ja.md#optimizer)・[Guardian](maruo_training_features_ja.md#guardian) |
 | epoch末の重みを平均し、候補を採点する | `--avg_cp`、`--avg_cp_mode` | [平均とpromote](maruo_training_features_ja.md#averaging) |
 | LoRAの出力差分（Δ）を量子化する | `--dq_delta_bits`、場所別倍率、bit schedule、自動倍率、CUDA高速経路 | [固定DQ](maruo_training_features_ja.md#dq)・[自動倍率](maruo_training_features_ja.md#dq-auto)・[Triton](maruo_training_features_ja.md#triton) |
@@ -32,6 +34,12 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 対象は `sdxl_train_network.py --network_module networks.lora`。表の「省略時」は、ほかの引数を指定して値が決まる場合も含む**実効値**です。フラグはCLIでは引数名だけを書きます。学習TOMLでは先頭の `--` を外したキーに数値・文字列・真偽値を設定し、同じ設定をCLIで明示するとCLIを優先します。実行ごとの入力・実効値はrun内の `training_settings.json` で確認できます。[学習の適用条件](maruo_training_features_ja.md#scope)・[引数定義と解決処理](../library/maruo_training_config.py)
 
 学習挙動を変える独自設定では、1プロセス、勾配蓄積1、各datasetの実効 `batch_size=1`・`network_multiplier=1.0` が前提です。途中状態の `--resume`、TE出力のキャッシュ、inpainting、subsetの `diff_output_preservation` と組み合わせた学習は対象外です。観測だけを追加した構成の再開と、以前のLoRAを初期重みにする方法は[学習の適用条件](maruo_training_features_ja.md#scope)にあります。
+
+### 画像の提示順
+
+| 引数 | 型・選択肢 | 省略時 | 効果・条件 |
+| --- | --- | --- | --- |
+| `--image_shuffle_seed` | 整数 0〜4294967295 | 従来のシャッフル | [画像の提示順](maruo_training_features_ja.md#image-shuffle)を学習用の乱数から独立させる。組み込みdataset、batch size 1。epochごとに並べ替え、実際の提示順の照合用IDをログに出す。 |
 
 ### TEとUNet
 
@@ -50,10 +58,10 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 
 | 引数 | 型・選択肢 | 省略時 | 効果・条件 |
 | --- | --- | --- | --- |
-| `--adam_te_preset` | `off` / `standard` | `off` | [両TEの上限・継続補助・占有率制限と2つのログ](maruo_training_features_ja.md#adam-te-preset)を一括設定。明示した個別値を優先。optimizer・K/V・学習後のレポートは別指定。 |
+| `--adam_te_preset` | `off` / `standard` / `balanced_te2` / `balanced_both` / `balanced_te1` | `off` | `AdamW8bitFast` 専用。[TE1・TE2別の補正一覧と共通の6項目](maruo_training_features_ja.md#adam-te-preset)。`balanced_te2` は両TEの `standard` にTE2だけの双方向補正を追加。個別の明示値を優先。両TE版・TE1版は比較用。optimizer・K/V・提示順・診断HTMLは別指定。 |
 | `--adam_unet_state_fp32` | `off` / `kv_up` | `off` | `AdamW8bitFast` でU-Netの交差注意K/VのLoRA出力側に限り、Adamの両履歴をFP32にする。[対象とメモリ](maruo_training_features_ja.md#adam-unet-kv) |
 | `--adam_update_bound` | `off` / `te` | `off` | `te` でTE1・TE2の8bit状態のLoRAに更新上限を適用。`AdamW8bitFast` 専用。[条件](maruo_training_features_ja.md#adam-update-bound) |
-| `--adam_variance_support` | `off` / `te1` / `te2` / `te` | `off` | 継続補助。上限超過後、二次履歴がゼロのままの成分にFP32の履歴を利用。`te` は両方。要 `--adam_update_bound te`。 |
+| `--adam_variance_support` | `off` / `te1` / `te2` / `te` | `off` | 継続補助。上限超過後、二次履歴がゼロのままの成分にFP32の履歴を利用。`te` は両方。要 `--adam_update_bound te`。双方向補正には対象TEの継続補助が必須。 |
 | `--adam_te1_share_limit` | 実数（0より大きく1未満） | 無効 | TE1の勾配の二乗が二乗履歴に占める割合を制限。例は `0.98`（98%）。要 `--adam_update_bound te`。 |
 | `--adam_te2_share_limit` | 実数（0より大きく1未満） | 無効 | TE2の占有率制限。TE1とは独立に指定。要 `--adam_update_bound te`。 |
 | `--grad_norm_mode` | `stable` / `stable_no_threshoff` / `gamble` | Guardian無効 | 勾配ノルムでoptimizerとLR schedulerの更新を見送る。`stable` は非有限値も窓に含め、`stable_no_threshoff` は有限値だけを窓に入れる。`gamble` は非有限値を即時棄却する。 |
@@ -127,7 +135,7 @@ DQの開始時期を決めるLR warmupと、自動倍率を決めるための観
 | `--dq_delta_log_scope` | `unet` / `te` / `both` | `--dq_delta_scope` を継承 | 通常ログに集約する観測元。`both` は観測元ごとの行を出す。 |
 | `--dq_delta_log_mode` | `summary` | `summary` | 通常のDQ統計を集約して記録。 |
 | `--dq_delta_log_detail` | `basic` | `basic` | 通常ログの詳細レベル。 |
-| `--adam_update_bound_log` | フラグ | OFF | `AdamW8bitFast` 専用。TEの上限、継続補助の作用、勾配の占有率を `adam_bound.csv` と `adam_adjustment.csv` に記録。ログ指定だけなら観測のみ。`--no-adam_update_bound_log` でプリセットのAdamログ2種を解除。[グラフの見方](maruo_training_features_ja.md#adam-diagnostics) |
+| `--adam_update_bound_log` | フラグ | OFF | `AdamW8bitFast` 専用。上限・継続補助・占有率を `adam_bound.csv` と `adam_adjustment.csv` に、双方向補正を使う場合は追加分を `adam_balance.csv` に記録。ログ単独では観測のみ。`--no-adam_update_bound_log` で補正を残してAdamのログを停止。[診断の見方](maruo_training_features_ja.md#adam-diagnostics) |
 | `--opportunity_log` | フラグ | OFF | 画像ごとのtimestep・更新前の学習率・見送りを `opportunity.csv` に記録。`--no-opportunity_log` でプリセットの画像別ログを解除。1プロセス、batch size 1、勾配蓄積1、DeepSpeed無効。[記録条件](maruo_training_features_ja.md#opportunity) |
 | `--rank_log` | フラグ | OFF | 同期試行番号が100の倍数でGuardianを通過したとき、**UNet**のLoRAモジュール単位のrank統計を `rank.csv` に書く。 |
 | `--rank_log_mode` | `per_module` | `per_module` | `--rank_log` の集計形式。学習対象のUNetモジュールを個別に識別する。 |
@@ -142,7 +150,7 @@ DQの開始時期を決めるLR warmupと、自動倍率を決めるための観
 
 | 入力 | このブランチで関係する挙動 |
 | --- | --- |
-| 学習 `--output_dir`、`--output_name` | 指定した出力ルートに学習1回の `日時_base_name` ディレクトリを作成。重み、設定、9種類のうち有効なCSVがまとまる。[runの出力](maruo_training_features_ja.md#run-output) |
+| 学習 `--output_dir`、`--output_name` | 指定した出力ルートに学習1回の `日時_base_name` ディレクトリを作成。重み、設定、10種類のうち有効なCSVがまとまる。[runの出力](maruo_training_features_ja.md#run-output) |
 | 学習 `--network_weights`、`--resume` | 既存LoRAを初期値にして新規runを開始する方法と、optimizer途中状態を読み戻す方法。観測だけの本家学習で後者を使ったときも、新しいrunとして記録する。[適用条件](maruo_training_features_ja.md#scope) |
 | 学習 `--run_control`、本家の定期・手動サンプル | 学習の独自機能と併用可能。定期・手動サンプルは出力ルートの `sample/` に保存。各コマンドとstep境界は[run controlとの関係](maruo_training_features_ja.md#control)・[本家のrun control](run_control.md)を参照。 |
 | dataset TOMLの `group` | dataset／subset等の設定からgroup名を解決し、group lossで参照。名前の例と無指定時の扱いは[ログ](maruo_training_features_ja.md#logging)を参照。 |

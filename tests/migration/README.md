@@ -8,6 +8,16 @@
 
 CUDAやQtなど、実行環境に依存するケースがあります。実行結果の `skipped` は個別に確認してください。CSVの列順、旧項目の保持・復元・廃止を照合する期待値は [csv-contract.json](fixtures/csv-contract.json) にあります。採点用サンプルの選び方は [promote-bank.json](fixtures/promote-bank.json) の合成ケースで照合します。
 
+## 画像の提示順とAdamのTE補正
+
+```powershell
+.\venv\Scripts\python.exe -m pytest -q -rs tests/migration/test_image_shuffle.py tests/migration/test_config.py tests/migration/test_adam_balance.py tests/migration/test_adam_diagnostics.py
+```
+
+- 専用seedの並べ替えには順序を固定したテストがあります。既存のseedとepochで提示順が変わる場合、期待値を更新する前に旧設定との互換性を確認してください。
+- CPUでは分母比の境界、ブロック末尾、重み減衰と丸め、学習率ゼロ、更新回数の違いを検証します。CUDAとbitsandbytesを使うテストでは、補正対象以外の重みとAdamの状態が保たれ、ログの有無で結果が変わらないことを確認します。
+- [診断の確認](../../docs/maruo_training_features_ja.md#adam-diagnostics)には `adam_balance.csv` を含むrunと従来のrunが使えます。下記の `verify_diagnostic_run.py` は既存レポートを更新するため、元の状態を残す場合はrunを丸ごと複製し、複製したフォルダを指定します。
+
 <a id="dq-rank4"></a>
 
 ## rank 4のTriton量子化

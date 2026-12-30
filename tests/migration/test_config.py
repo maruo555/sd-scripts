@@ -19,6 +19,21 @@ def settings(parser, *argv):
     return config.resolve_training_config(parse_training_args(parser, ["--network_module", "networks.lora", *argv]))
 
 
+def test_image_shuffle_seed_is_separate_and_opt_in(parser, tmp_path):
+    assert settings(parser, "--seed", "39").values["image_shuffle_seed"] is None
+    path = config_file(tmp_path, {"training": {"image_shuffle_seed": 0}})
+    base = settings(parser, "--config_file", path)
+    assert base.values["image_shuffle_seed"] == 0 and base.training_features == {"image_shuffle_seed"}
+    configured = settings(parser, "--config_file", path, "--image_shuffle_seed", "39", "--seed", "7")
+    assert configured.values["image_shuffle_seed"] == 39
+    assert not configured.observation_features
+    for invalid in ("-1", str(2**32)):
+        with pytest.raises(ValueError, match="image_shuffle_seed"):
+            settings(parser, "--image_shuffle_seed", invalid)
+    with pytest.raises(ValueError, match="dataset_class"):
+        settings(parser, "--image_shuffle_seed", "39", "--dataset_class", "custom.Dataset")
+
+
 def test_rank4_switch_only_modifies_existing_triton_path(parser, tmp_path):
     flags = ["--dq_delta_bits", "8", "--dq_delta_use_triton"]
     default = settings(parser, *flags)
@@ -73,6 +88,51 @@ def test_standard_preset_and_local_precision_are_independent(parser, tmp_path):
     trainer.update_metadata(metadata, None)
     assert metadata["ss_adam_unet_state_fp32"] == "kv_up" and metadata["ss_adam_te_preset"] == "standard"
     assert metadata["ss_adam_update_bound"] == "te" and metadata["ss_adam_te2_share_limit"] == "0.93"
+
+
+@pytest.mark.parametrize("name,scopes", [
+    ("balanced_te2", ("te2",)), ("balanced_te1", ("te1",)), ("balanced_both", ("te1", "te2")),
+])
+def test_balanced_presets_select_scopes_and_preserve_standard_options(parser, tmp_path, name, scopes):
+    fast = ["--optimizer_type", "AdamW8bitFast"]
+    flags = [*fast, "--adam_te_preset"]
+    baseline = settings(parser, *flags, "standard")
+    current = settings(parser, *flags, name)
+    assert current.values == dict(baseline.values, adam_te_preset=name)
+    assert not config.adam_balance_scopes(baseline.values)
+    assert config.adam_balance_scopes(current.values) == scopes
+    path = config_file(tmp_path, {"training": {"adam_te_preset": name}})
+    quiet = settings(parser, *fast, "--config_file", path, "--no-adam_update_bound_log", "--adam_te2_share_limit", ".96")
+    assert config.adam_balance_scopes(quiet.values) == scopes
+    assert quiet.values["adam_te2_share_limit"] == .96 and quiet.observation_features == {"opportunity_log"}
+    with pytest.raises(ValueError, match="variance support"):
+        settings(parser, *flags, name, "--adam_variance_support", "te2" if "te1" in scopes else "te1")
+    with pytest.raises(ValueError, match="AdamW8bitFast"):
+        settings(parser, "--optimizer_type", "AdamWBnb", "--adam_te_preset", name)
+    trainer = SdxlNetworkTrainer()
+    trainer.maruo_config = current
+    metadata = {}
+    trainer.update_metadata(metadata, None)
+    assert metadata["ss_adam_te_preset"] == name
+    assert "ss_adam_unet_state_fp32" not in metadata and "ss_image_shuffle_seed" not in metadata
+
+
+def test_balanced_and_explicit_kv_precision_or_zero_shuffle_seed_are_independent(parser):
+    flags = ["--optimizer_type", "AdamW8bitFast", "--adam_te_preset", "balanced_te2"]
+    current = settings(parser, *flags, "--image_shuffle_seed", "0", "--adam_unet_state_fp32", "kv_up",
+                       "--no-adam_update_bound_log", "--no-opportunity_log")
+    assert config.adam_balance_scopes(current.values) == ("te2",)
+    assert not current.observation_features
+    config.require_wired_features(current)
+    trainer = SdxlNetworkTrainer()
+    trainer.maruo_config = current
+    metadata = {}
+    trainer.update_metadata(metadata, None)
+    assert metadata["ss_adam_te_preset"] == "balanced_te2"
+    assert metadata["ss_adam_unet_state_fp32"] == "kv_up" and metadata["ss_image_shuffle_seed"] == "0"
+    for incompatible in ("--network_train_unet_only", "--full_fp16", "--full_bf16"):
+        with pytest.raises(ValueError):
+            settings(parser, *flags, incompatible)
 
 
 def test_variance_support_is_opt_in_and_requires_the_te_bound(parser):

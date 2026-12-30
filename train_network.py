@@ -1159,6 +1159,11 @@ class NetworkTrainer:
         latents_caching_strategy = self.get_latents_caching_strategy(args)
         strategy_base.LatentsCachingStrategy.set_strategy(latents_caching_strategy)
 
+        image_shuffle = None
+        if session is not None and session.config.values.get("image_shuffle_seed") is not None:
+            image_shuffle = dataset_util.ImageShuffle(session.config.values["image_shuffle_seed"], Value("i", 0))
+            logger.info("Independent training image shuffle enabled: seed=%d (training seed=%d)", image_shuffle.seed, args.seed)
+
         # データセットを準備する
         if args.dataset_class is None:
             blueprint_generator = BlueprintGenerator(
@@ -1204,7 +1209,10 @@ class NetworkTrainer:
             blueprint = blueprint_generator.generate(user_config, args)
             if session is not None:
                 session.validate_dataset(blueprint.dataset_group)
-            train_dataset_group, val_dataset_group = config_util.generate_dataset_group_by_blueprint(blueprint.dataset_group)
+            shuffle_args = {"image_shuffle": image_shuffle} if image_shuffle is not None else {}
+            train_dataset_group, val_dataset_group = config_util.generate_dataset_group_by_blueprint(
+                blueprint.dataset_group, **shuffle_args
+            )
         else:
             # use arbitrary dataset class
             train_dataset_group = dataset_util.load_arbitrary_dataset(args)
@@ -1213,7 +1221,7 @@ class NetworkTrainer:
         if session is not None:
             session.prepare_dataset(train_dataset_group)
 
-        current_epoch = Value("i", 0)
+        current_epoch = image_shuffle.epoch if image_shuffle is not None else Value("i", 0)
         current_step = Value("i", 0)
         ds_for_collator = train_dataset_group if args.max_data_loader_n_workers == 0 else None
         collator = dataset_util.collator_class(current_epoch, current_step, ds_for_collator)
@@ -1390,10 +1398,17 @@ class NetworkTrainer:
         # DataLoaderのプロセス数：0 は persistent_workers が使えないので注意
         n_workers = min(args.max_data_loader_n_workers, os.cpu_count())  # cpu_count or max_data_loader_n_workers
 
+        # Do not use the sampler's RNG to seed data workers (caption shuffle, flips, etc.).
+        loader_order = {"shuffle": True}
+        if image_shuffle is not None:
+            loader_order = {
+                "sampler": dataset_util.ImageShuffleSampler(len(train_dataset_group), image_shuffle),
+                "generator": torch.Generator(device="cpu").manual_seed(args.seed),
+            }
         train_dataloader = torch.utils.data.DataLoader(
             train_dataset_group,
             batch_size=1,
-            shuffle=True,
+            **loader_order,
             collate_fn=collator,
             num_workers=n_workers,
             persistent_workers=args.persistent_data_loader_workers,

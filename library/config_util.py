@@ -33,7 +33,7 @@ from .subset import (
     FineTuningSubset,
     ControlNetSubset,
 )
-from .dataset import DatasetGroup
+from .dataset import DatasetGroup, ImageShuffle
 from .dreambooth_dataset import DreamBoothDataset
 from .finetuning_dataset import FineTuningDataset
 from .controlnet_dataset import ControlNetDataset
@@ -518,7 +518,9 @@ def validate_custom_training_datasets(blueprint: DatasetGroupBlueprint) -> None:
                 )
 
 
-def generate_dataset_group_by_blueprint(dataset_group_blueprint: DatasetGroupBlueprint) -> Tuple[DatasetGroup, Optional[DatasetGroup]]:
+def generate_dataset_group_by_blueprint(
+    dataset_group_blueprint: DatasetGroupBlueprint, *, image_shuffle: Optional[ImageShuffle] = None
+) -> Tuple[DatasetGroup, Optional[DatasetGroup]]:
     datasets: List[Union[DreamBoothDataset, FineTuningDataset, ControlNetDataset]] = []
 
     for dataset_blueprint in dataset_group_blueprint.datasets:
@@ -636,14 +638,21 @@ def generate_dataset_group_by_blueprint(dataset_group_blueprint: DatasetGroupBlu
     if len(val_datasets) > 0:
         print_info(val_datasets, "Validation Dataset")
 
-    # make buckets first because it determines the length of dataset
-    # and set the same seed for all datasets
-    seed = random.randint(0, 2**31)  # actual seed is seed + epoch_no
+    # Keep the legacy draw and shuffle for validation. The optional training sampler
+    # needs neither a draw from the global RNG nor an initial shuffle of the buckets.
+    seed = random.randint(0, 2**31) if image_shuffle is None or val_datasets else None
 
     for i, dataset in enumerate(datasets):
         logger.info(f"[Prepare dataset {i}]")
+        if image_shuffle is not None:
+            data = getattr(dataset, "dreambooth_dataset_delegate", dataset)
+            if data.batch_size != 1:
+                raise ValueError("--image_shuffle_seed requires batch_size=1")
+            data.image_shuffle = image_shuffle
+            data.set_seed(image_shuffle.seed)
         dataset.make_buckets()
-        dataset.set_seed(seed)
+        if image_shuffle is None:
+            dataset.set_seed(seed)
 
     for i, dataset in enumerate(val_datasets):
         logger.info(f"[Prepare validation dataset {i}]")

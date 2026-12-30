@@ -43,6 +43,32 @@ def _nonnegative(value):
     return value is not None and math.isfinite(value) and value >= 0
 
 
+def analyze_adam_balance(rows):
+    """Pool by element count and L2 energy across groups of different sizes."""
+    buckets = defaultdict(list)
+    names = ("ratio_low", "ratio_high", "protected", "enlarged", "reduced")
+    for row in rows:
+        size = row.get("numel")
+        if (row.get("scope") not in ("te1", "te2") or not size or size < 0 or (row.get("tensor_step") or 0) < 2
+                or not all(row.get(k) is not None and 0 <= row[k] <= size for k in names)
+                or not row["enlarged"] + row["reduced"] <= row["ratio_low"] + row["ratio_high"] <= size
+                or row["enlarged"] > size - row["protected"] or not 1 <= (row.get("max_factor") or 0) <= 1.25
+                or not all(_nonnegative(row.get(k)) for k in ("standard_l2", "balance_delta_l2", "applied_l2"))):
+            continue
+        buckets[row["scope"]].append(row)
+    groups = []
+    for scope, records in sorted(buckets.items()):
+        size = sum(r["numel"] for r in records)
+        enlarged = sum(r["enlarged"] for r in records)
+        reduced = sum(r["reduced"] for r in records)
+        reference = math.hypot(*(r["standard_l2"] for r in records))
+        distance = math.hypot(*(r["balance_delta_l2"] for r in records))
+        groups.append(dict(scope=scope, numel=size, enlarged=enlarged, reduced=reduced,
+                           changed_pct=100 * (enlarged + reduced) / size, max_factor=max(r["max_factor"] for r in records),
+                           distance_pct=100 * distance / reference if reference else None))
+    return dict(groups=groups, omitted=len(rows) - sum(map(len, buckets.values())))
+
+
 def _valid(row):
     # Optional blocks are blank for zero-LR updates, disabled features or missing history.
     if row.get("scope") not in ("te1", "te2") or any(

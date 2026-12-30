@@ -157,14 +157,17 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
         config = getattr(self, "maruo_config", None)
         if config is not None:
             metadata["ss_fp16_safe_norms_mode"] = config.values["fp16_safe_norms_mode"]
+            if config.values.get("image_shuffle_seed") is not None:
+                metadata["ss_image_shuffle_seed"] = str(config.values["image_shuffle_seed"])
             if config.values.get("noise_before_text_encoder"):
                 metadata["ss_noise_before_text_encoder"] = "True"
             if config.values.get("adam_update_bound") == "te":
                 metadata["ss_adam_update_bound"] = "te"
             if config.values.get("adam_unet_state_fp32") == "kv_up":
                 metadata["ss_adam_unet_state_fp32"] = "kv_up"
-            if config.values.get("adam_te_preset") == "standard":
-                metadata["ss_adam_te_preset"] = "standard"
+            preset = config.values.get("adam_te_preset", "off")
+            if preset != "off":
+                metadata["ss_adam_te_preset"] = preset
             support = config.values.get("adam_variance_support", "off")
             if support != "off":
                 metadata["ss_adam_variance_support"] = support

@@ -1,6 +1,7 @@
 """SDXL LoRA features at dataset, optimizer, checkpoint and epoch boundaries."""
 from dataclasses import dataclass, replace
 from functools import partial
+import hashlib
 import logging
 import time
 
@@ -42,6 +43,7 @@ class SdxlLoraTraining:
         self.group_timesteps = self.created_groups = None
         self.bound_optimizer = self.update_bound = None
         self.unet_state_optimizer = None
+        self.image_order = None
 
     def validate_dataset(self, blueprint):
         if self.config.changes_training:
@@ -104,6 +106,7 @@ class SdxlLoraTraining:
         if self.bound_optimizer is not None:
             from library.adam_update_bound import AdamUpdateBound
             from library.adamw8bit_fast import AdamW8bitFast
+            from library.maruo_training_config import adam_balance_scopes
 
             if type(self.bound_optimizer) is not AdamW8bitFast or accelerator.num_processes != 1:
                 raise ValueError("Adam update bound requires a single AdamW8bitFast training process")
@@ -116,6 +119,7 @@ class SdxlLoraTraining:
                 support_te2=support in ("te2", "te"),
                 share_limit=self.config.values.get("adam_te1_share_limit"),
                 share_limit_te2=self.config.values.get("adam_te2_share_limit"),
+                balance_scopes=adam_balance_scopes(self.config.values),
             )
             self.bound_optimizer.adam_update_bound = self.update_bound
         if self.output is not None:
@@ -129,6 +133,8 @@ class SdxlLoraTraining:
                                  text_encoding_strategy=text_encoding_strategy, tokenize_strategy=tokenize_strategy)
 
     def start_epoch(self, epoch, epochs):
+        if self.config.values.get("image_shuffle_seed") is not None:
+            self.image_order = hashlib.sha256()
         if self.averaging is not None:
             self.bank = self.averaging.bank if self.averaging.eligible(epoch, epochs) else None
 
@@ -138,6 +144,10 @@ class SdxlLoraTraining:
             self.started_at = None
 
     def validate_batch(self, batch):
+        if self.image_order is not None:
+            # Hash the keys actually consumed, including skipped updates. No paths in the log.
+            for key in batch["image_keys"]:
+                self.image_order.update(str(key).encode("utf-8") + b"\0")
         if self.output is not None and self.output.opportunity is not None:
             self.output.opportunity.begin(batch)
             self.group_timesteps = None
@@ -171,6 +181,8 @@ class SdxlLoraTraining:
         if self.update_bound is not None and self.update_bound.log and self.output is not None:
             self.output.writer.append("adam_bound", self.update_bound.take_rows(epoch, step))
             self.output.writer.append("adam_adjustment", self.update_bound.take_adjustment_rows(epoch, step))
+            if self.update_bound.balance_scopes:
+                self.output.writer.append("adam_balance", self.update_bound.take_balance_rows(epoch, step))
         if self.output is not None and self.output.opportunity is not None:
             row = self.output.opportunity.finish(epoch, step, skipped)
             self.output.writer.append("opportunity", [row])
@@ -187,6 +199,9 @@ class SdxlLoraTraining:
         return self.guardian.skipped_steps if self.guardian is not None else None
 
     def after_epoch_save(self, epoch, epochs, network, optimizer, accelerator, diffusion_steps, step):
+        if self.image_order is not None:
+            logger.info("Image order epoch=%d id=%s", epoch, self.image_order.hexdigest()[:16])
+            self.image_order = None
         if self.averaging is not None:
             # epoch末の定期保存・サンプル生成を先に済ませることで、promote採用前の重みで両方を揃える。
             rows = self.averaging.finish_epoch(epoch, epochs, accelerator.unwrap_model(network), optimizer, self.score,

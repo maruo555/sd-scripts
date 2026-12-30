@@ -258,10 +258,30 @@ def _adam_share_summary(groups):
     )
 
 
-def render_adam_bound(data, adjustment=None):
+def _adam_balance_summary(balance):
+    body = "<h3>balanced の双方向補正</h3>"
+    if balance["status"] != "complete" or balance["omitted"]:
+        body += f"<p>記録の状態 {text(balance['status'])}、集計から除外した行数 {text(balance['omitted'])}。</p>"
+    if not balance["groups"]:
+        return body + "<p>集計できる行がありません。対象テンソルの2回目以降で、学習率が正の更新を記録します。</p>"
+    rows = []
+    for group in balance["groups"]:
+        distance = group["distance_pct"]
+        rows.append([text(group["scope"].upper()), f"{group['numel']:,}", f"{group['reduced']:,}",
+                     f"{group['enlarged']:,}", f"{group['changed_pct']:.3f}%", f"{group['max_factor']:.4f}倍",
+                     "—" if distance is None else f"{distance:.3f}%"])
+    body += table(["対象", "照合した延べ要素数", "縮小", "拡大", "変更率", "最大拡大", "相対距離"], rows, range(1, 7))
+    body += ("<p class='sub'>同じ重み・勾配に上限と継続補助まで適用した場合を基準に、重み減衰を除いた移動を比べます。"
+             "上限にかかった要素と継続補助の対象は拡大しません。相対距離は追加補正の差のL2ノルムを"
+             "基準の移動のL2ノルムで割った値です。変更率や距離から画質の良し悪しは判定できません。</p>")
+    return body
+
+
+def render_adam_bound(data, adjustment=None, balance=None):
     if not data and not adjustment:
-        return ""
+        return panel("AdamW8bitFast の更新上限", _adam_balance_summary(balance), "adam_bound") if balance else ""
     data = data or dict(status="disabled", groups=[], omitted=0)
+
     def count(value):
         return f"{value:,}" if value is not None else "—"
 
@@ -305,6 +325,8 @@ def render_adam_bound(data, adjustment=None):
             body += table(["対象", "継続補助", "変化した要素", "うち継続分", "適用後の同方向最長", "相対距離"], support, range(2, 6))
             body += "<div id='charts-adam_support' class='chart-grid'></div>"
         body += _adam_share_summary(adjustment["groups"])
+    if balance:
+        body += _adam_balance_summary(balance)
     return panel("AdamW8bitFast の更新上限", body, "adam_bound")
 
 
@@ -400,7 +422,7 @@ def render_body(report, notes, heatmaps=""):
         body += details("算出できなかった診断項目", "<ul>" + "".join("<li>" + text(v) + "</li>" for v in missing_checks) + "</ul>")
     if report.get("inspection"):
         body += (Path(__file__).parent / "lora_report_assets" / "inspection.html").read_text(encoding="utf-8")
-    body += render_adam_bound(report.get("adam_bound"), report.get("adam_adjustment"))
+    body += render_adam_bound(report.get("adam_bound"), report.get("adam_adjustment"), report.get("adam_balance"))
     body += render_opportunity(report.get("opportunity"))
     body += render_settings(report.get("training_settings"))
 
