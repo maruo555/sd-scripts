@@ -1,8 +1,8 @@
 # SDXL LoRA 独自CLIリファレンス
 
-SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数60種とその否定形6種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
+SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何を指定するかをまとめました。学習の独自引数63種とその否定形8種、本家引数に追加した使い方、同梱した独自ツールの公開引数を収録しています。ベースモデルや解像度など、本家から引き継いだ引数の全一覧は各スクリプトの `--help` で確認できます。設定の組み合わせを選ぶ場合は[SDXL LoRA 学習のおすすめ設定](maruo_features_ja.md)をご覧ください。
 
-**このページの索引**　[独自学習引数60種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
+**このページの索引**　[独自学習引数63種](#training-options) ／ [本家引数への拡張・dataset設定](#extension-points) ／ [ツール別の公開CLI](#tool-options)
 
 [TE2の双方向補正を推奨する理由と比較結果](reports/balanced_te_sdxl_ja.md) ／ [従来の更新上限とK/Vの検証](reports/adamw8bit_sdxl_ja.md)
 
@@ -13,6 +13,7 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 | TE1・TE2の学習層と学習率を分ける | `sdxl_train_network.py` の `--te_mlp_fc_only`、TE別LR | [TEの対象と学習率](maruo_training_features_ja.md#encoders) |
 | 旧版との比較でノイズ生成とTEの処理順を合わせる | `--noise_before_text_encoder`（検証用） | [旧版との比較](maruo_training_features_ja.md#noise-order) |
 | UNetのfp16演算を安定させる、拡散時刻の埋め込みを変える | `--fp16_safe_norms_mode`、`--downscale_freq_shift` | [SDXL UNet](maruo_training_features_ja.md#unet) |
+| U-Netの計算とAdam更新をそれぞれ速くする | `--unet_cuda_graph`、`--adam_unet_pack` | [併用条件・速度・適用ログ](maruo-unet-fast-paths.md) |
 | 両TEを保護し、TE2の動きすぎ・動かなさすぎを補う（推奨） | `--adam_te_preset balanced_te2` | [双方向補正の条件](maruo_training_features_ja.md#adam-te-balanced) |
 | 従来の更新上限・継続補助・占有率制限とログをまとめる | `--adam_te_preset standard` | [6項目と個別指定の優先順](maruo_training_features_ja.md#adam-te-preset) |
 | U-Netの交差注意K・VのLoRA出力側だけAdam履歴をFP32にする | `--adam_unet_state_fp32 kv_up` | [実験用の対象範囲とメモリ](maruo_training_features_ja.md#adam-unet-kv) |
@@ -40,6 +41,16 @@ SDXL LoRAの学習・診断・生成・比較・評価で、どの入口に何�
 | 引数 | 型・選択肢 | 省略時 | 効果・条件 |
 | --- | --- | --- | --- |
 | `--image_shuffle_seed` | 整数 0〜4294967295 | 従来のシャッフル | [画像の提示順](maruo_training_features_ja.md#image-shuffle)を学習用の乱数から独立させる。組み込みdataset、batch size 1。epochごとに並べ替え、実際の提示順の照合用IDをログに出す。 |
+
+### U-Netの高速化
+
+| 引数 | 型・選択肢 | 省略時 | 効果・条件 |
+| --- | --- | --- | --- |
+| `--unet_cuda_graph` | フラグ | OFF | rank 4、fp16、SDPA。U-Netの順伝播と逆伝播を解像度ごとに再生する。DQは無効またはTritonの固定8bit。解除は `--no-unet_cuda_graph`。 |
+| `--unet_cuda_graph_max_buckets` | 整数 1〜16 | 16 | Graph有効時だけ指定する。登録対象の解像度を提示枚数の多い順に制限し、残りは通常処理で学習する。 |
+| `--adam_unet_pack` | フラグ | OFF | AdamW8bitFastでrank 4のU-Net更新をまとめる。自動倍率も併用可。解除は `--no-adam_unet_pack`。 |
+
+[対応環境、組み合わせ、DataLoaderの調整と `unet_fast_paths.json` の読み方](maruo-unet-fast-paths.md)
 
 ### TEとUNet
 

@@ -4,6 +4,10 @@
 
 表は **1行が1つのCLI引数、1列が1つの学習例** です。横に読むと構成ごとの違いが分かり、縦に読むとその構成で指定する引数を拾えます。グループ名のリンクから詳しい説明に移れます。
 
+## 学習時間を短くする場合
+
+このページの例では高速化の追加指定を省いています。[U-Netの高速化とデータ読み込み](maruo-unet-fast-paths.md)で対応環境を確認できます。固定8bitのTriton DQとAdamW8bitFastでは `--unet_cuda_graph --adam_unet_pack`、自動倍率のDQとAdamW8bitFastでは `--adam_unet_pack` が候補です。学習後はrun内の `unet_fast_paths.json` で実際の適用回数を確認できます。
+
 ## AdamW8bitFastで新しく学習する場合
 
 **まず `--adam_te_preset balanced_te2` を推奨します。** 両TEに従来の `standard` の保護をかけ、TE2だけ、8bitの記録誤差で大きくなりすぎた更新を縮め、小さくなりすぎた更新を補います。拡大は各要素で従来の補正後の1.25倍までです。

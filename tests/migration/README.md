@@ -18,6 +18,18 @@ CUDAやQtなど、実行環境に依存するケースがあります。実行�
 - CPUでは分母比の境界、ブロック末尾、重み減衰と丸め、学習率ゼロ、更新回数の違いを検証します。CUDAとbitsandbytesを使うテストでは、補正対象以外の重みとAdamの状態が保たれ、ログの有無で結果が変わらないことを確認します。
 - [診断の確認](../../docs/maruo_training_features_ja.md#adam-diagnostics)には `adam_balance.csv` を含むrunと従来のrunが使えます。下記の `verify_diagnostic_run.py` は既存レポートを更新するため、元の状態を残す場合はrunを丸ごと複製し、複製したフォルダを指定します。
 
+<a id="unet-fast-paths"></a>
+
+## U-NetのCUDA GraphとAdam一括更新
+
+```powershell
+.\venv\Scripts\python.exe -m pytest -q -rs tests/migration/test_unet_fast_paths.py tests/migration/test_unet_fast_paths_cuda.py
+```
+
+設定の衝突、両方OFF、解像度の選択、記録前の切り替え、記録失敗時の停止と復元を確認します。対応GPUでは複数サイズの再生、乱数、勾配、重みの参照、FP32と8bit履歴、一部の勾配がない場合や更新途中の異常も検査します。
+
+PyTorchなどの更新時は[実学習での4通りの照合手順](../../docs/maruo-unet-fast-paths.md#verify)まで行います。`verify_unet_fast_paths.py` は検証用の独立プロセスでのみ逆伝播を固定します。速度は通常の入口で別に測ってください。
+
 <a id="dq-rank4"></a>
 
 ## rank 4のTriton量子化
