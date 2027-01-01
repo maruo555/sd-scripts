@@ -47,6 +47,8 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
             raise
         finally:
             self.training_session = None
+            if session is not None and session.fast_paths is not None:
+                session.fast_paths.close()
 
     def create_network(self, args, network_module, vae, text_encoder, unet, net_kwargs):
         config = getattr(self, "maruo_config", None)
@@ -165,6 +167,9 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
                 metadata["ss_adam_update_bound"] = "te"
             if config.values.get("adam_unet_state_fp32") == "kv_up":
                 metadata["ss_adam_unet_state_fp32"] = "kv_up"
+            for key in ("unet_cuda_graph", "adam_unet_pack"):
+                if config.values.get(key):
+                    metadata[f"ss_{key}"] = "True"
             preset = config.values.get("adam_te_preset", "off")
             if preset != "off":
                 metadata["ss_adam_te_preset"] = preset
@@ -265,6 +270,9 @@ class SdxlNetworkTrainer(train_network.NetworkTrainer):
             text_embedding = text_embedding[indices]
             vector_embedding = vector_embedding[indices]
 
+        session = self.training_session
+        if session is not None and session.unet_graph is not None:
+            return session.unet_graph(noisy_latents, timesteps, text_embedding, vector_embedding)
         noise_pred = unet(noisy_latents, timesteps, text_embedding, vector_embedding)
         return noise_pred
 

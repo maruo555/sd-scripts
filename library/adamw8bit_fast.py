@@ -39,6 +39,7 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
     _optimizer_display_name = "AdamW8bitFast"
     _stock_optimizer_display_name = "AdamW8bit"
     adam_update_bound = None
+    unet_pack = None
     _fp32_state_ids = None
 
     def get_config(self, gindex, pindex, group):
@@ -91,6 +92,8 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
         self._adamw8bit_fast_path_logged = True
 
     def _log_stock_fallback_once(self, reason: str) -> None:
+        if self.unet_pack is not None:
+            self.unet_pack.fallback("stock")
         if getattr(self, "_adamw8bit_stock_fallback_logged", False):
             return
         logger.warning(
@@ -194,6 +197,11 @@ class AdamW8bitFast(bnb.optim.AdamW8bit):
     def _fast_updates(self, device, bound, batches):
         updated = False
         for group_index, group in enumerate(self.param_groups):
+            # Only replace the U-Net group. TE gates, bound.after and the final
+            # synchronization must surround exactly the same optimizer step.
+            if self.unet_pack is not None and self.unet_pack.try_update(self, group_index, group):
+                updated = True
+                continue
             for param_index, param in enumerate(group["params"]):
                 if param.grad is None:
                     continue

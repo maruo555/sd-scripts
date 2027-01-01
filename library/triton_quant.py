@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 from typing import Optional
 
@@ -21,6 +23,7 @@ else:
     _TRITON_IMPORT_ERROR = None
 
 _warned_messages: set[str] = set()
+_recording = ContextVar("triton_quant_recording", default=False)
 
 _FUSED_STATS_LARGE_MIN_ELEMENTS = 65536
 _FUSED_STATS_LARGE_BLOCK_SIZE = 1024
@@ -33,7 +36,19 @@ def is_triton_available() -> bool:
     return _TRITON_AVAILABLE
 
 
+@contextmanager
+def recording_quantization():
+    """Do not bake a transient kernel failure into a replayable graph."""
+    token = _recording.set(True)
+    try:
+        yield
+    finally:
+        _recording.reset(token)
+
+
 def _warn_once(key: str, message: str) -> None:
+    if _recording.get():
+        raise RuntimeError(f"Triton failure during U-Net CUDA Graph capture ({key}). Aborting recording.")
     if key in _warned_messages:
         return
     _warned_messages.add(key)

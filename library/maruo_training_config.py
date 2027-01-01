@@ -37,6 +37,15 @@ ADAM_BALANCE_SCOPES = {
 SCOPES = ("unet", "te", "both")
 AUTO_PRESETS = ("default", "clip_rate_high", "clip_rate_high_narrow", "clip_rate_mid", "clip_rate_low", "clip_rate_low_auto")
 OPTIONS = {
+    "unet_cuda_graph": Option(
+        bool, False, "Replay eligible SDXL U-Net forward/backward calls by resolution (rank 4, FP16 SDPA). "
+        "See docs/maruo-unet-fast-paths.md.", negatable=True,
+    ),
+    "unet_cuda_graph_max_buckets": Option(int, None, "Limit captured resolutions to the most frequent N (1-16, default 16)"),
+    "adam_unet_pack": Option(
+        bool, False, "Batch compatible U-Net AdamW8bitFast updates (rank 4). Independent of --unet_cuda_graph. "
+        "See docs/maruo-unet-fast-paths.md.", negatable=True,
+    ),
     "image_shuffle_seed": Option(
         int, None, "Isolate training image order from other RNG users (batch size 1). Omit for legacy shuffling.",
     ),
@@ -185,6 +194,7 @@ RETIRED = {key: reason for reason, keys in _RETIRED_GROUPS.items() for key in ke
 
 # Add a feature only after its training entry point has been connected and verified.
 WIRED_FEATURES = frozenset({
+    "unet_cuda_graph", "adam_unet_pack",
     "image_shuffle_seed",
     "adam_unet_state_fp32",
     "dq_triton", "optimizer_bnb", "optimizer_fast", "averaging", "te_lr", "te_mlp_fc_only",
@@ -386,6 +396,16 @@ def resolve_training_config(args):
                     "adam_update_bound_log": values["adam_update_bound_log"],
                     "dq_log": values["dq_delta_log"], "report_after_training": values["report_after_training"]}
     active = frozenset(key for key, enabled in training.items() if enabled)
+    # Preserve the previous resolved settings (including its keys) for ordinary runs.
+    paths = {name for name in ("unet_cuda_graph", "adam_unet_pack") if values[name]}
+    if paths or values["unet_cuda_graph_max_buckets"] is not None:
+        from library.unet_fast_paths import validate_options
+
+        validate_options(args, values, schedule)
+        active |= paths
+    else:
+        for name in ("unet_cuda_graph", "unet_cuda_graph_max_buckets", "adam_unet_pack"):
+            del values[name]
     _guard_training(args, active)
     return TrainingConfig(
         output_dir=getattr(args, "output_dir", None),

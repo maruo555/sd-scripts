@@ -6,6 +6,7 @@ SDXL LoRAの独自機能を使った学習で、どの処理が重みを変え�
 |---|---|
 |どの学習で使えるか。1試行はどう進むか|[対象と処理の順序](#scope)、[旧版との比較](#noise-order)|
 |複数の学習で画像を同じ順に提示する|[提示順専用の乱数](#image-shuffle)|
+|U-Netの順伝播・逆伝播とAdam更新を個別に高速化する|[対応条件、bucket、適用回数、DataLoaderの設定](maruo-unet-fast-paths.md)|
 |学習する層、学習率、計算精度を変える|[TE1・TE2](#encoders)、[SDXL UNet](#unet)|
 |8bitのTE更新幅を補正し、縮小・拡大を確かめる|[プリセット](#adam-te-preset)、[双方向補正](#adam-te-balanced)、[診断](#adam-diagnostics)|
 |重みを更新する、見送る、epoch末に候補を採用する|[optimizer](#optimizer)、[Guardian](#guardian)、[平均とpromote](#averaging)|

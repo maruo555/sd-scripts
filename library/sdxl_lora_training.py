@@ -44,6 +44,11 @@ class SdxlLoraTraining:
         self.bound_optimizer = self.update_bound = None
         self.unet_state_optimizer = None
         self.image_order = None
+        self.fast_paths = self.unet_graph = None
+        if config.training_features.intersection({"unet_cuda_graph", "adam_unet_pack"}):
+            from library.unet_fast_paths import UnetFastPaths
+
+            self.fast_paths = UnetFastPaths(config.values)
 
     def validate_dataset(self, blueprint):
         if self.config.changes_training:
@@ -76,6 +81,8 @@ class SdxlLoraTraining:
         return create_run_controller(save_args, is_main_process, self.config)
 
     def optimizer_created(self, optimizer, descriptions):
+        if "adam_unet_pack" in self.config.training_features:
+            self.fast_paths.optimizer = optimizer
         if "adam_unet_state_fp32" in self.config.training_features:
             self.unet_state_optimizer = optimizer
         if "adam_update_bound" in self.config.training_features or "adam_update_bound_log" in self.config.observation_features:
@@ -122,6 +129,10 @@ class SdxlLoraTraining:
                 balance_scopes=adam_balance_scopes(self.config.values),
             )
             self.bound_optimizer.adam_update_bound = self.update_bound
+        if self.fast_paths is not None:
+            self.fast_paths.prepare(accelerator, accelerator.unwrap_model(network), unet, dataset, self.dq)
+            self.unet_graph = self.fast_paths.graph
+            self.fast_paths.publish(self.run, "running")
         if self.output is not None:
             self.output.configure(args=args, config=self.config, dq=self.dq, network=accelerator.unwrap_model(network),
                                   optimizer=optimizer, descriptions=descriptions, dataset=dataset, metadata=trainer._metadata,
@@ -178,6 +189,9 @@ class SdxlLoraTraining:
         return observation is not None and observation.skipped, loss_value
 
     def after_sync_step(self, batch, loss_value, epoch, step, scheduler, skipped):
+        if self.fast_paths is not None:
+            self.fast_paths.steps = step
+            self.fast_paths.guardian_skips += int(skipped)
         if self.update_bound is not None and self.update_bound.log and self.output is not None:
             self.output.writer.append("adam_bound", self.update_bound.take_rows(epoch, step))
             self.output.writer.append("adam_adjustment", self.update_bound.take_adjustment_rows(epoch, step))
@@ -215,6 +229,8 @@ class SdxlLoraTraining:
                             decision["selected_proxy_loss"], decision["win_streak"], decision["promote_applied"])
         if self.output is not None:
             self.output.writer.end_epoch(step)
+        if self.fast_paths is not None:
+            self.fast_paths.publish(self.run, "running")
 
     def save_weight(self, name, moment, network, dtype, metadata):
         metadata = dict(metadata, ss_run_id=self.run.run_id, ss_session_id=self.run.session_id)
@@ -236,6 +252,8 @@ class SdxlLoraTraining:
     def finish(self, status):
         if self.update_bound is not None and status == "completed":
             self.update_bound.finish()
+        if self.fast_paths is not None:
+            self.fast_paths.publish(self.run, status)
         return self.output is not None and self.output.finish(status)
 
     def report_after_completion(self):

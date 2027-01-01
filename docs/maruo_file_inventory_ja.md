@@ -5,11 +5,11 @@
 | 本家からの差分 | 現在の件数 |
 |---|---:|
 | 変更した本家ソース／日本語README／Git・校正設定 | 12件／1件／2件 |
-| 追加した実行用ソース・画面 | 80件 |
-| 追加したテスト・検証コード | 66件 |
-| 追加した文書（本一覧・テスト手順を含む） | 9件 |
+| 追加した実行用ソース・画面 | 83件 |
+| 追加したテスト・検証コード | 69件 |
+| 追加した文書（本一覧・テスト手順を含む） | 10件 |
 | 追加したテスト用固定データ・依存環境・ライセンス | 6件 |
-| **合計** | **176件** |
+| **合計** | **183件** |
 
 - [変更した本家ファイル](#upstream-changes)
 - [追加した実行用ソース・画面](#runtime-files)
@@ -45,9 +45,9 @@
 
 ### 実行用ソース・画面の内訳
 
-学習・生成・診断・研究台帳で実行または読み込む80件。Python 73件、Windowsの起動バッチ1件、画面・テンプレートのHTML 4件、診断用JavaScript 2件。
+学習・生成・診断・研究台帳で実行または読み込む83件。Python 76件、Windowsの起動バッチ1件、画面・テンプレートのHTML 4件、診断用JavaScript 2件。
 
-### 学習設定・更新の制御・LoRA平均（16件）
+### 学習設定・更新の制御・LoRA平均（19件）
 
 | ファイル | 役割 |
 |---|---|
@@ -59,6 +59,9 @@
 | [library/adam_update_bound.py](../library/adam_update_bound.py) | TEの8bit状態に対するAdam更新上限、継続補助、双方向補正、要素別の連続回数を扱う。 |
 | [library/adam_gradient_share.py](../library/adam_gradient_share.py) | TE別の勾配の二乗和の履歴、占有率の観測と制限を扱う。 |
 | [library/adam_unet_state.py](../library/adam_unet_state.py) | 交差注意K・VのLoRA出力側を選び、Adamの履歴をFP32に設定。 |
+| [library/unet_fast_paths.py](../library/unet_fast_paths.py) | U-Netの高速化を独立に選択し、設定と環境を確認して適用ログを残す。 |
+| [library/unet_cuda_graph.py](../library/unet_cuda_graph.py) | 解像度ごとにU-Netの順伝播と逆伝播を記録・再生し、通常処理との切り替えとメモリの共有を管理する。 |
+| [library/adam_unet_pack.py](../library/adam_unet_pack.py) | U-NetのAdam更新を履歴の精度と量子化テーブルごとにまとめる。 |
 | [library/adamw_bnb.py](../library/adamw_bnb.py) | 高い8bit切替閾値で使用するAdamWとその状態精度を定義する。 |
 | [library/grad_norm_guardian.py](../library/grad_norm_guardian.py) | 勾配ノルムを観測し、その試行でoptimizerを更新するか決める。 |
 | [library/avg_ckpt_util.py](../library/avg_ckpt_util.py) | 重みをCPUに複製し、平均に使う窓を保持する。 |
@@ -161,11 +164,11 @@
 
 ## 3. 追加したテスト・検証コード
 
-追加した検証コード66件の内訳は、pytest用60件、Node.jsで実行するブラウザ試験1件、任意の手動試験4件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
+追加した検証コード69件の内訳は、pytest用62件、Node.jsで実行するブラウザ試験1件、任意の手動試験5件、optimizer比較の共通コード1件。別途、試験手順のMarkdown 1件と固定データ2件を収録した。本家0.13.0の既存テスト関連ファイル56件はそのまま利用する。
 
 自動テストは合成入力や一時ファイルを使う。手動試験では、重みの読戻しにはSDXLモデルとLoRA、Guardianの更新順の確認にはモデルとデータセット、診断の再生成には完走したrunを実行者が指定する。小さなLoRAの更新比較には合成テンソルを使う。
 
-### 学習・optimizer・DQの回帰テスト（30件）
+### 学習・optimizer・DQの回帰テスト（32件）
 
 | ファイル | 役割 |
 |---|---|
@@ -189,6 +192,8 @@
 | [tests/migration/test_adam_balance.py](../tests/migration/test_adam_balance.py) | 双方向補正の対象、8bitの復元、丸め境界、更新回数、Adam履歴とログの独立性を確認。 |
 | [tests/migration/test_adam_gradient_share.py](../tests/migration/test_adam_gradient_share.py) | TEごとの占有率判定と勾配の復元を検証。 |
 | [tests/migration/test_adam_unet_state.py](../tests/migration/test_adam_unet_state.py) | K・V出力側は32bit Adam、ほかは従来の更新と一致することを確認。 |
+| [tests/migration/test_unet_fast_paths.py](../tests/migration/test_unet_fast_paths.py) | U-Net高速化の設定、解像度選択、通常処理への切り替えと異常時の停止。 |
+| [tests/migration/test_unet_fast_paths_cuda.py](../tests/migration/test_unet_fast_paths_cuda.py) | 小さなCUDA入力で再生時の乱数・勾配や一括更新時の重み・履歴を検証。 |
 | [tests/migration/test_adam_diagnostics.py](../tests/migration/test_adam_diagnostics.py) | Adamの任意ログ・診断の集計と学習への非干渉を検証。 |
 | [tests/migration/test_adamw8bit_fast.py](../tests/migration/test_adamw8bit_fast.py) | Fastと標準optimizerの各更新・全状態・fallbackの一致。 |
 | [tests/migration/test_adamw_bnb.py](../tests/migration/test_adamw_bnb.py) | AdamWBnbの8bit切替閾値、32bit状態、棄却とreset。 |
@@ -241,11 +246,12 @@
 | [tests/migration/test_ledger_export.py](../tests/migration/test_ledger_export.py) | 比較評価・履歴の書出し、Qtでの保存・再読込。 |
 | [tests/migration/test_sdxl_tokenize.py](../tests/migration/test_sdxl_tokenize.py) | 両TEの分割・ID・候補順位を小語彙で検査。 |
 
-### 手動試験・検証の補助と共通コード（5件）
+### 手動試験・検証の補助と共通コード（6件）
 
 | ファイル | 役割 |
 |---|---|
 | [tests/migration/bnb_step_oracle.py](../tests/migration/bnb_step_oracle.py) | 標準bitsandbytesと各optimizerの更新・状態を突合する共通コード。 |
+| [tests/migration/verify_unet_fast_paths.py](../tests/migration/verify_unet_fast_paths.py) | 検証用の実学習で逆伝播を固定し、各試行の勾配・重み・乱数などを照合する記録を作る。 |
 | [tests/local/migration_lora_reference.py](../tests/local/migration_lora_reference.py) | 小さいLoRAで複数stepの値・勾配・更新・乱数を記録し本家と照合。 |
 | [tests/migration/check_lora_load.py](../tests/migration/check_lora_load.py) | 実SDXLへ保存済みLoRAをCPUで読み戻し、全パラメータを検査。 |
 | [tests/migration/guardian_step_probe.py](../tests/migration/guardian_step_probe.py) | 4試行でGuardian棄却とAMP overflowを意図的に発生させて比較。 |
@@ -259,6 +265,7 @@
 |---|---|
 | [docs/maruo_cli_ja.md](maruo_cli_ja.md) | 独自CLIの既定値・適用条件・各機能への索引。 |
 | [docs/maruo_training_features_ja.md](maruo_training_features_ja.md) | 学習・DQ・Guardian・promote・ログなどの機能別解説。 |
+| [docs/maruo-unet-fast-paths.md](maruo-unet-fast-paths.md) | U-Netの高速化を選ぶ条件、実測結果、適用回数、DataLoaderと再検証の手順。 |
 | [docs/maruo_tools_ja.md](maruo_tools_ja.md) | 診断・density・画像生成／比較・台帳・tokenizerの操作ガイド。 |
 | [docs/maruo_features_ja.md](maruo_features_ja.md) | WindowsでのTritonの任意導入、量子化方式の使い分け、学習CLIに渡す設定例。 |
 | [docs/reports/adamw8bit_sdxl_ja.md](reports/adamw8bit_sdxl_ja.md) | TEの補正とK/Vの履歴精度を選んだ根拠、数値実験と適用範囲。 |
